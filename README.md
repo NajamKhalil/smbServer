@@ -6,7 +6,7 @@ SMB Share Manager is a lightweight desktop interface for Windows' built-in SMB
 server. Choose a folder, select who can access it, and copy a network path—without
 having to configure each share through Windows administration tools.
 
-[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.1.exe)
+[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.2.exe)
  · [All releases](https://github.com/NajamKhalil/smbServer/releases)
  · [Report an issue](https://github.com/NajamKhalil/smbServer/issues)
 
@@ -35,7 +35,7 @@ No Python, .NET SDK, separate SMB server, or third-party runtime installation is
 
 ## Install
 
-1. Download **`SMB-Share-Manager-Setup-1.4.1.exe`** from the
+1. Download **`SMB-Share-Manager-Setup-1.4.2.exe`** from the
    [latest release](https://github.com/NajamKhalil/smbServer/releases/latest).
 2. Double-click the file and approve the Windows administrator prompt.
 3. Confirm installation. Open the app from its **system tray icon**
@@ -227,7 +227,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.4.1.exe
+dist/SMB-Share-Manager-Setup-1.4.2.exe
 dist/SHA256SUMS.txt
 ```
 

@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $root 'dist\SMB-Share-Manager-Setup-1.4.1.exe'
+$exe = Join-Path $root 'dist\SMB-Share-Manager-Setup-1.4.2.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Run Build-Installer.ps1 first.' }
 # Inspect the assembly without executing its elevated entry point.
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
-if ($assembly.GetName().Version.ToString() -ne '1.4.1.0') { throw 'Incorrect assembly version.' }
+if ($assembly.GetName().Version.ToString() -ne '1.4.2.0') { throw 'Incorrect assembly version.' }
 $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1')
 if ($assembly.GetManifestResourceNames().Count -ne $files.Count) { throw 'Unexpected payload resource count.' }
 foreach ($file in $files) {
