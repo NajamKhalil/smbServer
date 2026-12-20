@@ -40,7 +40,7 @@ function Stop-InstalledApp {
 try {
     if ($Uninstall) {
         $answer = [System.Windows.Forms.MessageBox]::Show(
-            "Uninstall $appName?`r`n`r`nThe app and sign-in task will be removed. Existing shares, files, and LAN firewall settings will be kept.",
+            "Uninstall $appName?`r`n`r`nThe app, sign-in task, and browser links will be removed. Existing SMB shares, files, and SMB firewall settings will be kept.",
             $appName, 'YesNo', 'Question', 'Button2')
         if ($answer -ne 'Yes') { exit 0 }
         Stop-InstalledApp
@@ -50,9 +50,14 @@ try {
         if (Test-Path -LiteralPath $menuDir) { Remove-Item -LiteralPath $menuDir -Recurse -Force }
         if (Test-Path $registryPath) { Remove-Item $registryPath -Recurse -Force }
         # Only delete known app files; leave any unrelated user-added files alone.
-        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md')) {
+        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs')) {
             $path = Join-Path $installDir $file
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        }
+        $browserConfig = Join-Path $env:ProgramData 'SMB Share Manager\browser.json'
+        if (Test-Path -LiteralPath $browserConfig) { Remove-Item -LiteralPath $browserConfig -Force }
+        if (Get-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN' -ErrorAction SilentlyContinue) {
+            Remove-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN'
         }
         if ((Test-Path -LiteralPath $installDir) -and
             @(Get-ChildItem -LiteralPath $installDir -Force).Count -eq 0) {
@@ -69,7 +74,7 @@ try {
     foreach ($command in @('Get-SmbShare', 'Register-ScheduledTask', 'New-NetFirewallRule')) {
         $null = Get-Command $command -ErrorAction Stop
     }
-    $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md')
+    $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs')
     foreach ($file in $files) {
         if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) {
             throw "Missing installation file: $file. Keep the distribution files together."
@@ -140,7 +145,7 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.2.0'
+        DisplayVersion = '1.3.0'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
         DisplayIcon = "$env:SystemRoot\System32\shell32.dll,15"

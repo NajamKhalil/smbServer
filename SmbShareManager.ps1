@@ -35,6 +35,7 @@ if ($Check) {
         $null = Get-Command $command -ErrorAction Stop
     }
     Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs')
     if (-not (Test-ShareName 'Family Photos') -or (Test-ShareName 'bad\name') -or
         (Test-ShareName 'secret$') -or (Test-ShareName ' ')) {
         throw 'Share-name validation failed.'
@@ -138,6 +139,7 @@ function Refresh-Shares {
         'App LAN firewall rule: enabled (Private networks, local subnet, TCP 445)'
     } else { 'App LAN firewall rule: disabled / not configured' }
     $status.Text = "$($list.Items.Count) shared folder(s). Ready."
+    Sync-BrowserShares
 }
 
 function Get-SelectedShare {
@@ -163,6 +165,8 @@ function Enable-LanSharing {
     Refresh-Shares
     $status.Text = 'LAN access enabled. Create a share below.'
 }
+
+. (Join-Path $PSScriptRoot 'BrowserAccess.ps1')
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SMB Share Manager'
@@ -197,6 +201,9 @@ $null = Add-Button $form 'Disable app firewall rule' 374 184 215 {
         Refresh-Shares
         $status.Text = 'App firewall rule disabled. Other Windows firewall rules may still allow SMB.'
     }
+}
+$null = Add-Button $form 'Browser access...' 599 184 180 {
+    Invoke-UiAction { Show-BrowserAccess }
 }
 
 $create = New-Object System.Windows.Forms.GroupBox
@@ -312,6 +319,11 @@ $buttons += Add-Button $form 'Stop sharing' 464 708 140 {
             [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
         if ($answer -eq 'Yes') {
             Remove-SmbShare -Name $share.Name -Force
+            if ($script:WebGrants.ContainsKey($share.Name)) {
+                $script:WebGrants.Remove($share.Name)
+                Sync-BrowserShares
+                Save-BrowserConfig
+            }
             Refresh-Shares
             $status.Text = "Stopped sharing '$($share.Name)'. Files kept."
         }
@@ -376,7 +388,15 @@ $form.Add_FormClosing({
 $form.Add_Shown({
     if ($StartMinimized) { $form.Hide() }
     Invoke-UiAction { Refresh-Shares }
+    Invoke-UiAction { Initialize-BrowserAccess }
 })
+$webTimer = New-Object Windows.Forms.Timer
+$webTimer.Interval = 30000
+$webTimer.Add_Tick({
+    try { Sync-BrowserShares }
+    catch { $status.Text = "Browser access: $($_.Exception.Message)" }
+})
+$webTimer.Start()
 if ($StartMinimized) {
     $form.WindowState = 'Minimized'
     $form.ShowInTaskbar = $false
@@ -384,6 +404,9 @@ if ($StartMinimized) {
 }
 try { [System.Windows.Forms.Application]::Run($form) }
 finally {
+    $webTimer.Stop()
+    $webTimer.Dispose()
+    if ($script:WebServer) { $script:WebServer.Dispose() }
     $tray.Visible = $false
     $tray.Dispose()
     $trayMenu.Dispose()
