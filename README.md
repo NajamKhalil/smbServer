@@ -1,105 +1,179 @@
 # SMB Share Manager
 
-A dependency-free Windows desktop app for sharing local folders over your LAN.
-Uses the built-in Windows SMB server, with a native Windows Forms interface.
+**Share folders from your Windows PC with other devices on your local network.**
 
-## Install and start automatically
+SMB Share Manager is a lightweight desktop interface for Windows' built-in SMB
+server. Choose a folder, select who can access it, and copy a network path—without
+having to configure each share through Windows administration tools.
 
-Double-click **Install.cmd** and accept the administrator prompt. Setup installs
-the app in `C:\Program Files\SMB Share Manager`, adds Start menu shortcuts, and
-registers it in **Windows Settings → Apps** for uninstalling. Run `Install.cmd`
-again to update an existing installation.
+[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.2.0.exe)
+ · [All releases](https://github.com/NajamKhalil/smbServer/releases)
+ · [Report an issue](https://github.com/NajamKhalil/smbServer/issues)
 
-The app starts in the **system tray at sign-in** for the Windows account that
-runs elevated setup. Right-click its tray icon to open it, toggle **Start at
-sign-in**, or exit. Closing or minimizing the window keeps it in the tray.
-If you supply another administrator's credentials during setup, automatic startup
-is configured for that administrator's account.
+## Features
 
-Setup registers an interactive, elevated Windows scheduled task; it stores no
-password and needs no UAC prompt at subsequent sign-ins. Setup also sets the
-Windows Server (SMB) service to Automatic so existing shares are available at boot,
-even before sign-in. The app itself is only a management interface.
+- **Easy folder sharing:** browse for a local folder and give it a share name.
+- **Account-based permissions:** choose read-only or read/write access.
+- **Encrypted SMB:** new shares require SMB 3 encryption.
+- **LAN firewall configuration:** enable access on Private networks from the local subnet.
+- **Share management:** view shares, inspect access, copy network paths, and stop sharing.
+- **System tray:** keep the app out of the way and reopen it when needed.
+- **Automatic startup:** app at sign-in; Windows SMB service at boot.
+- **Single-file installer:** Start menu shortcuts and a Windows uninstall entry.
 
-## Run without installing
+## Requirements
 
-On Windows 10/11, double-click **Start SMB Share Manager.cmd** and accept the
-administrator prompt. No Python, .NET SDK, or third-party packages needed.
-Windows PowerShell 5.1 and the Windows SMB/NetSecurity modules are required.
+- Windows 10 or Windows 11 with Windows PowerShell 5.1, .NET Framework 4.x,
+  and the built-in SMB, NetSecurity, and ScheduledTasks modules.
+- Administrator access to install and manage shares.
+- A trusted local network and a Windows account with a password.
+- SMB 3 support on connecting devices.
 
-1. Set your trusted network to **Private** in Windows Settings.
-2. Click **Enable LAN access**.
-3. Browse to a folder, enter a share name, and choose read-only or read/write.
-4. Enter the Windows account allowed to connect; the current account is the default.
-5. Click **Create share**, select it in the list, and **Copy network path**.
-6. Paste that path into File Explorer on another PC on the same network.
-   Authenticate with the allowed account's password, not its Windows Hello PIN.
+No Python, .NET SDK, separate SMB server, or third-party runtime installation is needed.
 
-On macOS, use Finder → Go → Connect to Server and
-`smb://PC-NAME/ShareName`. Android/iOS require an SMB 3-capable file manager.
-You can replace the PC name with the IPv4 address displayed in the app.
+## Install
 
-## Access and behavior
+1. Download **`SMB-Share-Manager-Setup-1.2.0.exe`** from the
+   [latest release](https://github.com/NajamKhalil/smbServer/releases/latest).
+2. Double-click the file and approve the Windows administrator prompt.
+3. Confirm installation. Open the app from its **system tray icon**
+   (check hidden icons) or the **Start menu**.
 
-- New shares require SMB encryption (SMB 3 or later).
-- Share permissions are assigned only to the account you enter.
-- Existing NTFS permissions still apply. **Folder permissions...** opens Windows
-  properties; use its **Security** tab if that account needs filesystem access.
-  Read/write share access alone does not override a read-only folder ACL.
-- Use an account with a nonempty password. A dedicated local Windows account
-  is useful for sharing; create it in Windows Settings → Accounts → Other users.
-  Microsoft-account sign-in can depend on your Windows configuration; a local
-  account with a password is the simplest option.
-- LAN access creates one inbound firewall rule for TCP 445, scoped to **Private**
-  networks and **LocalSubnet**. Existing firewall rules are not edited.
-- **Disable app firewall rule** disables only that rule. Other Windows firewall
-  rules can still allow SMB.
-- Shares persist after closing the app and after reboot. Windows runs the server;
-  this PC must stay powered on and awake. Windows client editions have connection limits.
-- The list includes existing non-system shares. **Stop sharing** removes a share
-  after confirmation and disconnects its users; files and folder permissions remain.
-- LAN access starts the Windows Server service if needed. If that service is
-  disabled by Windows policy, an administrator must resolve that policy.
+Setup installs to `%ProgramFiles%\SMB Share Manager`. Run a newer installer to
+update an existing installation. The release includes `SHA256SUMS.txt` for
+checking the download. The installer is currently unsigned, so Windows may
+display an unknown-publisher or SmartScreen prompt.
+
+### Automatic startup
+
+Setup registers an elevated, interactive scheduled task for the account that
+runs setup. It starts the app in the tray at sign-in without saving a password.
+Right-click the tray icon to toggle **Start at sign-in**, open the app, or exit.
+Closing or minimizing the window keeps it in the tray.
+
+The Windows Server service starts automatically at boot, so existing shares
+are available before sign-in. The management app does not need to remain open
+for sharing to work. This PC must stay awake and connected to the network.
+
+If you enter another administrator's credentials during setup, automatic app
+startup is configured for that administrator's account.
+
+## Share your first folder
+
+1. In Windows Settings, set your trusted home network to **Private**.
+2. In the app, click **Enable LAN access**.
+3. **Browse** to a local folder and enter a share name, such as `Photos`.
+4. Enter the allowed Windows account, such as `MY-PC\alex`.
+5. Select **Read only** or **Read and write**, then click **Create share**.
+6. Select the new share and click **Copy network path**.
+
+Share permissions and the folder's existing **Security (NTFS) permissions**
+both apply. Use **Folder permissions...** to open Windows properties if the
+account needs filesystem access.
+
+## Connect from another device
+
+Connect both devices to the same local network, then use the allowed Windows
+account and its **password**, not its Windows Hello PIN.
+
+| Device | How to connect |
+| --- | --- |
+| Windows | Paste `\\MY-PC\Photos` into File Explorer's address bar. |
+| macOS | Finder → Go → Connect to Server → `smb://MY-PC/Photos`. |
+| Linux | Open `smb://MY-PC/Photos` in an SMB-capable file manager. |
+| Android / iOS | Add an SMB connection in an SMB 3-capable file manager. |
+
+If the PC name does not resolve, substitute the IPv4 address displayed in the
+app, for example `\\192.168.1.20\Photos`.
+
+## How access works
+
+- New shares grant access to the account you enter and require SMB encryption.
+- Read/write share access does not override restrictive NTFS permissions.
+- A dedicated local Windows account with a nonempty password is the simplest
+  option for sharing. Create one in Windows Settings → Accounts → Other users.
+- **Enable LAN access** creates an inbound TCP 445 firewall rule scoped to
+  **Private** networks and **LocalSubnet**. It does not change existing rules.
+- **Disable app firewall rule** disables only that rule; other rules may allow SMB.
 - No SMB1, anonymous guest access, router port forwarding, or network discovery
-  changes are needed. Direct UNC paths work without the Network browsing view.
+  changes are needed for direct network paths.
+- The app lists existing non-system shares as well as shares it created.
+- **Stop sharing** disconnects users and removes the share; it keeps the folder
+  and files. Windows client editions impose simultaneous-connection limits.
 
 ## Troubleshooting
 
-- **Cannot connect:** check the Private network setting, LAN firewall rule, PC
-  awake state, and address. Guest Wi-Fi/client isolation can block device access.
-- **Access denied:** check both the account on the share and the folder's Security
-  permissions. Windows may reuse cached credentials; disconnect existing mappings
-  for this server before trying another account.
-- **Name not found:** use `\\192.168.x.x\ShareName` with this PC's actual IP.
-- **Older client fails:** the client must support SMB 3 encryption.
+| Problem | What to check |
+| --- | --- |
+| Cannot connect | Private network profile, LAN firewall rule, PC awake state, and correct address. Guest Wi-Fi/client isolation can block access. |
+| Access denied | Both the share account and folder Security permissions. Use the account's password, not a PIN. |
+| Wrong credentials keep being used | Disconnect existing Windows mappings to this server before connecting with another account. |
+| PC name not found | Connect using the PC's IPv4 address instead. |
+| Older device cannot connect | The client must support SMB 3 encryption. |
+| Server service cannot start | A Windows policy may have disabled it; resolve that policy with your administrator. |
+| App is already running | Open it from the system tray, including hidden icons. |
 
-## Check installation
+## Uninstall
 
-This checks prerequisites and basic validation without elevating, opening a window,
-creating shares, or changing the firewall:
+Use **Windows Settings → Apps → SMB Share Manager → Uninstall**, or the Start menu
+uninstall shortcut. Uninstall removes the app, shortcuts, and sign-in task.
+It preserves existing shares, files, firewall settings, and the SMB service's
+startup setting.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\SmbShareManager.ps1 -Check
-```
-
-Installer regression checks use a temporary directory and mock machine-wide
-changes; they do not install the app:
-
-```powershell
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Setup.Tests.ps1
-```
-
-## Remove
-
-For an installed copy, use **Windows Settings → Apps → SMB Share Manager →
-Uninstall**, or its Start menu uninstall shortcut. Uninstall removes the app,
-shortcuts, and automatic sign-in task. It preserves existing shares, firewall
-settings, and the SMB service startup setting so shared folders remain available.
-Stop shares and disable the app firewall rule first if you also want to stop sharing.
-
-For a portable copy, exit from the tray and delete this folder.
-To delete the app's firewall rule entirely, run in an administrator PowerShell:
+To stop sharing as well, remove your shares and disable the app firewall rule
+before uninstalling. To delete that firewall rule entirely, run in administrator PowerShell:
 
 ```powershell
 Remove-NetFirewallRule -Name 'SmbShareManager-Private-LAN'
 ```
+
+## Run from source
+
+Clone or download this repository. Double-click **`Install.cmd`** for the
+script-based installer, or **`Start SMB Share Manager.cmd`** to run without
+installing. For a portable copy, exit from the tray before deleting its folder.
+
+## Build the EXE installer
+
+Run from the repository directory in Windows PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
+```
+
+Output:
+
+```text
+dist/SMB-Share-Manager-Setup-1.2.0.exe
+dist/SHA256SUMS.txt
+```
+
+The build uses the C# compiler included with Windows .NET Framework. The EXE
+embeds the app, setup script, launcher, and README. It requests administrator
+access, extracts its payload into a restricted temporary folder, runs setup,
+and cleans up. No build-time package downloads are required.
+
+### Checks
+
+```powershell
+# Check app prerequisites and validation without changing the system
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\SmbShareManager.ps1 -Check
+
+# Exercise install/reinstall/uninstall with machine-wide operations mocked
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Setup.Tests.ps1
+
+# Verify the built executable's embedded payload and version
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Installer.Tests.ps1
+```
+
+These checks do not replace installation, reboot, and cross-device testing on Windows.
+
+## Project layout
+
+| File | Purpose |
+| --- | --- |
+| `SmbShareManager.ps1` | Desktop interface, tray, and share management |
+| `Setup.ps1` | Installation, startup registration, and uninstall |
+| `installer/` | C# installer launcher and administrator manifest |
+| `Build-Installer.ps1` | Build the standalone setup EXE and checksum |
+| `tests/` | Installer and packaging regression checks |
