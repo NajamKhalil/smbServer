@@ -1,2 +1,7 @@
 /dist/
-
+browser.json
+https.json
+*.cer
+*.pfx
+*.p12
+*.log

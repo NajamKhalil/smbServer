@@ -6,7 +6,7 @@ SMB Share Manager is a lightweight desktop interface for Windows' built-in SMB
 server. Choose a folder, select who can access it, and copy a network path—without
 having to configure each share through Windows administration tools.
 
-[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.3.0.exe)
+[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.0.exe)
  · [All releases](https://github.com/NajamKhalil/smbServer/releases)
  · [Report an issue](https://github.com/NajamKhalil/smbServer/issues)
 
@@ -14,8 +14,9 @@ having to configure each share through Windows administration tools.
 
 - **Easy folder sharing:** browse for a local folder and give it a share name.
 - **Account-based permissions:** choose read-only or read/write access.
+- **Username and password controls:** create a local sharing account or verify an existing account.
 - **Encrypted SMB:** new shares require SMB 3 encryption.
-- **Browser access:** opt in to read-only folder browsing and downloads using a LAN URL.
+- **HTTPS browser access:** sign in with the allowed Windows account to browse and download.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
@@ -25,7 +26,7 @@ having to configure each share through Windows administration tools.
 ## Requirements
 
 - Windows 10 or Windows 11 with Windows PowerShell 5.1, .NET Framework 4.x,
-  and the built-in SMB, NetSecurity, and ScheduledTasks modules.
+  and the built-in SMB, NetSecurity, ScheduledTasks, LocalAccounts, and PKI modules.
 - Administrator access to install and manage shares.
 - A trusted local network and a Windows account with a password.
 - SMB 3 support for SMB connections, or a modern web browser for browser links.
@@ -34,7 +35,7 @@ No Python, .NET SDK, separate SMB server, or third-party runtime installation is
 
 ## Install
 
-1. Download **`SMB-Share-Manager-Setup-1.3.0.exe`** from the
+1. Download **`SMB-Share-Manager-Setup-1.4.0.exe`** from the
    [latest release](https://github.com/NajamKhalil/smbServer/releases/latest).
 2. Double-click the file and approve the Windows administrator prompt.
 3. Confirm installation. Open the app from its **system tray icon**
@@ -73,6 +74,28 @@ Share permissions and the folder's existing **Security (NTFS) permissions**
 both apply. Use **Folder permissions...** to open Windows properties if the
 account needs filesystem access.
 
+## Set a username and password
+
+1. Choose a folder and select **Read only** or **Read and write** in the main window.
+2. Click **Username / password...**.
+3. Select **Create a new local sharing account**, enter a username, password, and
+   password confirmation. Alternatively, choose **Use existing Windows account**
+   and enter that account's current credentials.
+4. Leave **Grant this account folder permissions** checked to grant the matching
+   read/modify NTFS permissions. Click **Apply account**.
+5. Click **Create share**. On another device, sign in as `MY-PC\username` with
+   the password you entered.
+
+To grant access to an existing share, select it in the main window first, then
+check **Also grant access to the existing share selected in the main window**.
+This adds access for the account; it does not remove other allowed accounts.
+
+New accounts are standard Windows users, not administrators. Windows password
+policy applies. Existing passwords are verified, never reset. Passwords are
+masked and are not saved in app settings, logs, links, or the repository.
+Windows manages the account credentials. Use Windows account-management tools
+to change a password or remove an account later.
+
 ## Connect from another device
 
 Connect both devices to the same local network, then use the allowed Windows
@@ -94,34 +117,50 @@ No SMB client is needed on the other device:
 
 1. Create an SMB share using the app.
 2. Click **Browser access...** and choose the shared folder.
-3. Click **Enable / copy link** and confirm read-only browser access.
-4. Paste the copied link into any browser on the same trusted local network.
+3. Enter the **Allowed account** (`MY-PC\username`) and click **Enable / copy link**.
+   This account must have a direct Allow entry on the SMB share.
+4. Click **Export HTTPS certificate** and transfer the public `.cer` file to your
+   own client device. Trust that certificate using the device's certificate
+   settings; compare its SHA-256 fingerprint with the one displayed by the app.
+5. Open the copied link in a browser on the LAN and sign in with the allowed
+   Windows username and password.
 
-The URL looks like `http://192.168.1.20:8080/<folder-access-token>/`. It opens a
+The URL looks like `https://192.168.1.20:8443/<folder-access-token>/`. It opens a
 mobile-friendly folder listing; click subfolders to browse or files to download.
 The token is part of the link—opening the bare IP address does not list shares.
 You can replace the IP with the PC hostname if your network resolves it.
 
-**Browser links are separate from SMB account permissions.** Anyone holding a
-folder's link can read and download that folder's contents using the app's access.
-Browser access uses **HTTP, not HTTPS**, so neither links nor downloads are
-encrypted. Enable it only on a trusted LAN and share links only with intended
-recipients. Windows passwords are never requested or transmitted by the browser feature.
+**A link alone no longer grants access.** Windows validates the username and
+password on each request. The browser server impersonates that user when reading
+files, so NTFS permissions apply. Browser downloads remain read-only even when
+the account has write access through SMB.
+
+HTTPS uses a self-signed certificate created locally on the server PC. It is not
+automatically trusted by your devices. Establish certificate trust before entering
+Windows credentials; do not treat a certificate warning as a normal login step.
+The certificate includes the PC name and IP addresses present when it is created.
+If an IP changes, use the PC hostname covered by the certificate.
+
+**Upgrading from v1.3:** old passwordless HTTP links are disabled. Enable browser
+access again with an allowed Windows account and copy the new HTTPS link.
 
 - Access is opt-in per folder and read-only; no uploads, edits, or deletes.
 - Each folder receives a random link. **Disable / revoke link** prevents new
   requests with that link; re-enabling generates a new link. Downloads already
   in progress may finish.
-- Only Private networks on the local subnet are allowed by the app's TCP 8080
+- Only Private networks on the local subnet are allowed by the app's TCP 8443
   firewall rule. Existing firewall rules can independently permit access.
 - Links persist across app restarts in a protected configuration directory at
   `%ProgramData%\SMB Share Manager`. The app restores enabled links at sign-in.
 - Keep the app running in the tray. Exiting stops the web server, while SMB
   continues working.
 - Stopping a share through the app revokes its browser link. Changes made outside
-  the app are checked every 30 seconds. A changed folder path requires a new link.
+  the app are checked every 30 seconds. Removed account access or a changed folder
+  path revokes the link. Shares with Deny entries cannot enable browser access.
 - Symbolic links/junctions are not served. Listings show up to 5,000 entries.
-- If the PC's IP changes, copy the link again. If port 8080 is already in use,
+- Browsers may remember Basic-auth credentials until closed; use a private window
+  when testing another account.
+- If port 8443 is already in use,
   close the conflicting service before enabling browser access.
 
 ## How access works
@@ -129,7 +168,7 @@ recipients. Windows passwords are never requested or transmitted by the browser 
 - New shares grant access to the account you enter and require SMB encryption.
 - Read/write share access does not override restrictive NTFS permissions.
 - A dedicated local Windows account with a nonempty password is the simplest
-  option for sharing. Create one in Windows Settings → Accounts → Other users.
+  option for sharing. Create one through **Username / password...**.
 - **Enable LAN access** creates an inbound TCP 445 firewall rule scoped to
   **Private** networks and **LocalSubnet**. It does not change existing rules.
 - **Disable app firewall rule** disables only that rule; other rules may allow SMB.
@@ -150,15 +189,21 @@ recipients. Windows passwords are never requested or transmitted by the browser 
 | Older device cannot connect | The client must support SMB 3 encryption. |
 | Server service cannot start | A Windows policy may have disabled it; resolve that policy with your administrator. |
 | App is already running | Open it from the system tray, including hidden icons. |
-| Browser link does not open | Keep the app running, use the full copied URL including its token, and check the Private LAN and TCP 8080 firewall rule. |
+| Browser link does not open | Keep the app running, use the full HTTPS URL including its token, and check the Private LAN and TCP 8443 firewall rule. |
 | Browser link returns unavailable | The file may be busy, inaccessible, or inside a symbolic link/junction. |
+| Browser rejects the account | Use the allowed Windows account and password, check its direct SMB Allow entry and NTFS permissions, and confirm it is enabled/unlocked. |
+| Certificate warning | Trust the exported certificate on your client after checking its fingerprint. Use the hostname/IP covered by that certificate. |
 
 ## Uninstall
 
 Use **Windows Settings → Apps → SMB Share Manager → Uninstall**, or the Start menu
 uninstall shortcut. Uninstall removes the app, shortcuts, and sign-in task.
 It preserves existing SMB shares, files, SMB firewall settings, and the SMB
-service's startup setting. Browser links and the browser firewall rule are removed.
+service's startup setting. Browser links, the browser firewall rule, and the app's
+HTTPS certificate/binding are removed. Created Windows accounts and granted folder
+permissions are retained, because SMB shares may still use them. Remove unused
+accounts through Windows account management and remove the exported certificate
+from clients' trust stores if no longer needed.
 
 To stop sharing as well, remove your shares and disable the app firewall rule
 before uninstalling. To delete that firewall rule entirely, run in administrator PowerShell:
@@ -184,7 +229,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.3.0.exe
+dist/SMB-Share-Manager-Setup-1.4.0.exe
 dist/SHA256SUMS.txt
 ```
 
@@ -205,8 +250,12 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Setup.Tests
 # Verify the built executable's embedded payload and version
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Installer.Tests.ps1
 
-# Run in administrator PowerShell: local HTTP integration and path-safety checks
+# Administrator PowerShell: HTTPS and Windows sign-in integration checks
+# Creates/removes a temporary account, SMB share, certificate, and HTTPS binding
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Browser.Tests.ps1
+
+# Construct UI controls without showing windows or changing the system
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\UI.Tests.ps1
 ```
 
 These checks do not replace installation, reboot, and cross-device testing on Windows.
@@ -218,7 +267,9 @@ These checks do not replace installation, reboot, and cross-device testing on Wi
 | `SmbShareManager.ps1` | Desktop interface, tray, and share management |
 | `Setup.ps1` | Installation, startup registration, and uninstall |
 | `BrowserAccess.ps1` | Browser controls, persistent links, and LAN firewall configuration |
-| `BrowserServer.cs` | Read-only HTTP server and folder/download handling |
+| `BrowserServer.cs` | HTTPS server, Windows sign-in, and impersonated file access |
+| `BrowserTls.ps1` | Local HTTPS certificate creation, binding, and public export |
+| `SharingAccount.ps1` | Username/password controls and Windows account provisioning |
 | `installer/` | C# installer launcher and administrator manifest |
 | `Build-Installer.ps1` | Build the standalone setup EXE and checksum |
 | `tests/` | Installer and packaging regression checks |

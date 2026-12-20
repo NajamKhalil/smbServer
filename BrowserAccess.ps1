@@ -1,12 +1,13 @@
 $script:WebServer = $null
 $script:WebGrants = @{}
-$script:WebPort = 8080
+$script:WebPort = 8443
 $script:WebFirewall = 'SmbShareManager-Browser-Private-LAN'
 $script:WebConfigDirectory = Join-Path $env:ProgramData 'SMB Share Manager'
 $script:WebConfig = Join-Path $script:WebConfigDirectory 'browser.json'
 Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs')
+. (Join-Path $PSScriptRoot 'BrowserTls.ps1')
 
-function Save-BrowserConfig {
+function Initialize-BrowserConfigDirectory {
     $null = New-Item -ItemType Directory -Path $script:WebConfigDirectory -Force
     if ((Get-Item -LiteralPath $script:WebConfigDirectory).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw 'Browser configuration directory cannot be a link.'
@@ -19,8 +20,12 @@ function Save-BrowserConfig {
             $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
     }
     Set-Acl -LiteralPath $script:WebConfigDirectory -AclObject $acl
+}
+
+function Save-BrowserConfig {
+    Initialize-BrowserConfigDirectory
     $entries = @($script:WebGrants.Values | ForEach-Object {
-        @{ Name = $_.Name; Token = $_.Token; Root = $_.Root }
+        @{ Name = $_.Name; Token = $_.Token; Root = $_.Root; AccountSid = $_.AccountSid }
     })
     $temporary = Join-Path $script:WebConfigDirectory ([guid]::NewGuid().ToString() + '.tmp')
     try {
@@ -37,7 +42,8 @@ function Sync-BrowserShares {
     foreach ($entry in @($script:WebGrants.Values)) {
         $share = Get-SmbShare -Name $entry.Name -ErrorAction SilentlyContinue
         # A share recreated with a different folder must not inherit a browser link.
-        if ($share -and -not $share.Special -and $share.Path -eq $entry.Root) { $active += $entry }
+        if ($share -and -not $share.Special -and $share.Path -eq $entry.Root -and
+            (Test-BrowserShareAccount $share.Name $entry.AccountSid)) { $active += $entry }
         else {
             $script:WebGrants.Remove($entry.Name)
             $changed = $true
@@ -45,6 +51,7 @@ function Sync-BrowserShares {
     }
     if ($active.Count -gt 0) {
         if (-not $script:WebServer) {
+            $null = Initialize-BrowserTls
             $server = New-Object WebFolderServer
             try { $server.Start($script:WebPort) }
             catch { $server.Dispose(); throw "Browser server could not start on port $($script:WebPort). $($_.Exception.Message)" }
@@ -67,21 +74,34 @@ function Get-BrowserUrl([string]$Name) {
         $_.InterfaceIndex -in $privateIndexes -and $_.IPAddress -notmatch '^(127\.|169\.254\.)'
     } | Select-Object -First 1 -ExpandProperty IPAddress
     if (-not $ip) { throw 'Connect this PC to a Private network first.' }
-    return "http://${ip}:$($script:WebPort)/$($entry.Token)/"
+    return "https://${ip}:$($script:WebPort)/$($entry.Token)/"
+}
+
+function Test-BrowserShareAccount([string]$Name, [string]$Sid) {
+    if (-not $Sid) { return $false }
+    $allowed = $false
+    foreach ($access in @(Get-SmbShareAccess -Name $Name)) {
+        # Browser access is limited to a directly granted individual account.
+        # Deny entries make browser access unavailable rather than guessing group membership.
+        if ($access.AccessControlType -eq 'Deny') { return $false }
+        try { $entrySid = (Get-AccountSid $access.AccountName).Value } catch { continue }
+        if ($entrySid -eq $Sid -and $access.AccessControlType -eq 'Allow') { $allowed = $true }
+    }
+    return $allowed
 }
 
 function Show-BrowserAccess {
     $dialog = New-Object Windows.Forms.Form
     $dialog.Text = 'Browser access'
-    $dialog.ClientSize = New-Object Drawing.Size(740, 340)
+    $dialog.ClientSize = New-Object Drawing.Size(740, 420)
     $dialog.FormBorderStyle = 'FixedDialog'
     $dialog.MaximizeBox = $false
     $dialog.MinimizeBox = $false
     $dialog.StartPosition = 'CenterParent'
     $dialog.Font = $form.Font
     $null = Add-Label $dialog 'Browse and download shared folders from any LAN device.' 20 20 700
-    $null = Add-Label $dialog 'Anyone with a folder link can read it. Links use HTTP on your trusted LAN;' 20 53 700
-    $null = Add-Label $dialog 'they do not use SMB account permissions. Uploads and editing are disabled.' 20 77 700
+    $null = Add-Label $dialog 'Sign in with the allowed Windows username and password over HTTPS.' 20 53 700
+    $null = Add-Label $dialog 'Trust this PC''s exported certificate on your devices before entering credentials.' 20 77 700
     $choices = New-Object Windows.Forms.ComboBox
     $choices.SetBounds(20, 118, 700, 28)
     $choices.DropDownStyle = 'DropDownList'
@@ -89,16 +109,22 @@ function Show-BrowserAccess {
         $null = $choices.Items.Add($share.Name)
     }
     $dialog.Controls.Add($choices)
-    $urlBox = Add-TextBox $dialog 20 170 700
+    $null = Add-Label $dialog 'Allowed account' 20 163 145
+    $browserAccount = Add-TextBox $dialog 170 160 550 $accountBox.Text
+    $urlBox = Add-TextBox $dialog 20 210 700
     $urlBox.ReadOnly = $true
     $choices.Add_SelectedIndexChanged({
         if ($script:WebGrants.ContainsKey([string]$choices.SelectedItem)) {
+            try {
+                $savedSid = New-Object Security.Principal.SecurityIdentifier($script:WebGrants[[string]$choices.SelectedItem].AccountSid)
+                $browserAccount.Text = $savedSid.Translate([Security.Principal.NTAccount]).Value
+            } catch { $browserAccount.Text = $accountBox.Text }
             try { $urlBox.Text = Get-BrowserUrl ([string]$choices.SelectedItem) }
             catch { $urlBox.Text = 'Enabled; connect to a Private network to copy its URL.' }
         } else { $urlBox.Text = 'Browser access is not enabled for this folder.' }
     })
     if ($choices.Items.Count -gt 0) { $choices.SelectedIndex = 0 }
-    $null = Add-Button $dialog 'Enable / copy link' 20 220 190 {
+    $null = Add-Button $dialog 'Enable / copy link' 20 260 190 {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Create an SMB share first.' }
             $name = [string]$choices.SelectedItem
@@ -106,11 +132,11 @@ function Show-BrowserAccess {
                 throw 'Set your trusted LAN to Private first.'
             }
             $share = Get-SmbShare -Name $name
+            $sid = (Get-AccountSid $browserAccount.Text).Value
+            if (-not (Test-BrowserShareAccount $name $sid)) {
+                throw 'Grant this account access to the SMB share first. Browser access requires a direct Allow entry and no Deny entries.'
+            }
             if (-not $script:WebGrants.ContainsKey($name)) {
-                $answer = [Windows.Forms.MessageBox]::Show($dialog,
-                    "Allow anyone with the link to read and download '$name'?`r`n`r`nThis is separate from SMB account access. HTTP traffic is not encrypted. Use only on your trusted local network.",
-                    'Enable browser access', 'YesNo', 'Question', 'Button2')
-                if ($answer -ne 'Yes') { return }
                 $null = [WebFolderServer]::Resolve($share.Path, [string[]]@())
                 $bytes = New-Object byte[] 32
                 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -121,6 +147,7 @@ function Show-BrowserAccess {
                 $entry.Token = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
                 $script:WebGrants[$name] = $entry
             }
+            $script:WebGrants[$name].AccountSid = $sid
             Sync-BrowserShares
             if (Get-NetFirewallRule -Name $script:WebFirewall -ErrorAction SilentlyContinue) {
                 Remove-NetFirewallRule -Name $script:WebFirewall
@@ -134,7 +161,7 @@ function Show-BrowserAccess {
             $status.Text = 'Browser link copied. Keep the app running in the tray for web access.'
         }
     }
-    $null = Add-Button $dialog 'Disable / revoke link' 225 220 190 {
+    $null = Add-Button $dialog 'Disable / revoke link' 225 260 190 {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Select a folder first.' }
             $script:WebGrants.Remove([string]$choices.SelectedItem)
@@ -143,14 +170,21 @@ function Show-BrowserAccess {
             $urlBox.Text = 'Browser access disabled. The previous link is revoked.'
         }
     }
-    $null = Add-Label $dialog 'Port 8080 · Private network / local subnet · Keep the app running in the tray.' 20 280 700 45
+    $null = Add-Button $dialog 'Export HTTPS certificate' 430 260 270 {
+        Invoke-UiAction { Export-BrowserCertificate }
+    }
+    $null = Add-Label $dialog 'Port 8443 · Read-only · Windows account and NTFS permissions apply.' 20 320 700 28
+    $null = Add-Label $dialog 'Keep the app running in the tray. No passwords are stored in app settings.' 20 350 700 28
     try { $null = $dialog.ShowDialog($form) } finally { $dialog.Dispose() }
 }
 
 function Initialize-BrowserAccess {
+    $migrated = $false
     if (Test-Path -LiteralPath $script:WebConfig) {
         $entries = @(Get-Content -LiteralPath $script:WebConfig -Raw | ConvertFrom-Json)
         foreach ($item in $entries) {
+            # Old HTTP bearer links are never restored without an assigned Windows account.
+            if (-not $item.AccountSid) { $migrated = $true; continue }
             if ($item.Token -notmatch '^[A-Za-z0-9_-]{43}$' -or -not $item.Name -or -not $item.Root) {
                 throw 'Invalid saved browser configuration.'
             }
@@ -158,8 +192,10 @@ function Initialize-BrowserAccess {
             $entry.Name = $item.Name
             $entry.Root = $item.Root
             $entry.Token = $item.Token
+            $entry.AccountSid = $item.AccountSid
             $script:WebGrants[$entry.Name] = $entry
         }
     }
+    if ($migrated) { Save-BrowserConfig }
     Sync-BrowserShares
 }

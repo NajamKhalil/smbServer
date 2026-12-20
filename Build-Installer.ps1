@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$version = '1.3.0'
+$version = '1.4.0'
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
@@ -17,7 +17,7 @@ $arguments = @(
     ('/win32manifest:' + (Join-Path $PSScriptRoot 'installer\app.manifest')),
     ('/out:' + $exe)
 )
-foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs')) {
+foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1')) {
     $path = Join-Path $PSScriptRoot $file
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing payload: $path" }
     $arguments += "/resource:$path,Payload.$file"

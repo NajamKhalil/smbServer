@@ -50,7 +50,7 @@ try {
         if (Test-Path -LiteralPath $menuDir) { Remove-Item -LiteralPath $menuDir -Recurse -Force }
         if (Test-Path $registryPath) { Remove-Item $registryPath -Recurse -Force }
         # Only delete known app files; leave any unrelated user-added files alone.
-        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs')) {
+        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1')) {
             $path = Join-Path $installDir $file
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }
@@ -58,6 +58,22 @@ try {
         if (Test-Path -LiteralPath $browserConfig) { Remove-Item -LiteralPath $browserConfig -Force }
         if (Get-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN' -ErrorAction SilentlyContinue) {
             Remove-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN'
+        }
+        $tlsConfig = Join-Path $env:ProgramData 'SMB Share Manager\https.json'
+        if (Test-Path -LiteralPath $tlsConfig) {
+            $tls = Get-Content -LiteralPath $tlsConfig -Raw | ConvertFrom-Json
+            $binding = & "$env:SystemRoot\System32\netsh.exe" http show sslcert 'ipport=0.0.0.0:8443' 2>&1
+            if ($LASTEXITCODE -eq 0 -and ($binding -join ' ') -match 'A1D6CF10-1B49-4FC0-AB1B-126D049F90C7') {
+                $null = & "$env:SystemRoot\System32\netsh.exe" http delete sslcert 'ipport=0.0.0.0:8443' 2>&1
+                if ($LASTEXITCODE -ne 0) { throw 'Could not remove the app HTTPS certificate binding.' }
+            }
+            if ($tls.Thumbprint -match '^[A-Fa-f0-9]{40}$') {
+                $cert = Get-Item "Cert:\LocalMachine\My\$($tls.Thumbprint)" -ErrorAction SilentlyContinue
+                if ($cert -and $cert.FriendlyName -eq 'SMB Share Manager HTTPS') {
+                    Remove-Item -LiteralPath $cert.PSPath -DeleteKey -Force
+                }
+            }
+            Remove-Item -LiteralPath $tlsConfig -Force
         }
         if ((Test-Path -LiteralPath $installDir) -and
             @(Get-ChildItem -LiteralPath $installDir -Force).Count -eq 0) {
@@ -74,13 +90,18 @@ try {
     foreach ($command in @('Get-SmbShare', 'Register-ScheduledTask', 'New-NetFirewallRule')) {
         $null = Get-Command $command -ErrorAction Stop
     }
-    $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs')
+    $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1')
     foreach ($file in $files) {
         if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) {
             throw "Missing installation file: $file. Keep the distribution files together."
         }
     }
     Stop-InstalledApp
+    # Remove the v1.3 HTTP rule; HTTPS access is explicitly enabled in the app.
+    $browserRule = Get-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN' -ErrorAction SilentlyContinue
+    if ($browserRule -and @($browserRule | Get-NetFirewallPortFilter | Where-Object LocalPort -eq '8080').Count) {
+        Remove-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN'
+    }
     $null = New-Item -ItemType Directory -Path $installDir -Force
     if ((Get-Item -LiteralPath $installDir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw 'The installation directory must not be a symbolic link or junction.'
@@ -145,7 +166,7 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.3.0'
+        DisplayVersion = '1.4.0'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
         DisplayIcon = "$env:SystemRoot\System32\shell32.dll,15"

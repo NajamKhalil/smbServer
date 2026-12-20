@@ -1,16 +1,41 @@
 #Requires -Version 5.1
-# HTTP integration checks require administrator access for the HttpListener prefix.
+# Requires elevation. Creates and removes an isolated Windows account, certificate,
+# HTTPS binding, SMB share and temporary files. Does not add firewall rules or trust certificates.
 $ErrorActionPreference = 'Stop'
-Add-Type -Path (Join-Path (Split-Path $PSScriptRoot -Parent) 'BrowserServer.cs')
-$sandbox = Join-Path "$env:LOCALAPPDATA\Temp\opencode" ('SmbBrowser-Test-' + [guid]::NewGuid())
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'BrowserAccess.ps1')
+$sandbox = Join-Path $env:ProgramData ('SmbBrowser-Test-' + [guid]::NewGuid())
+$shared = Join-Path $sandbox 'shared'
 $server = $null
+$user = $null
+$certificate = $null
+$testShare = $null
+$testDrive = $null
+$port = $null
+$oldValidation = [Net.ServicePointManager]::ServerCertificateValidationCallback
+$oldProtocol = [Net.ServicePointManager]::SecurityProtocol
+Add-Type @'
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class TestCertificatePin {
+    public static string Thumbprint;
+    public static bool Validate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+        return certificate != null && certificate.GetCertHashString() == Thumbprint;
+    }
+    public static void Install() { ServicePointManager.ServerCertificateValidationCallback = Validate; }
+}
+'@
 function Assert($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
-function Request([string]$Path, [string]$Method = 'GET') {
-    $request = [Net.HttpWebRequest]::Create("http://localhost:$port$Path")
+function Request([string]$Path, [string]$Method = 'GET', [bool]$Authenticated = $true) {
+    $request = [Net.HttpWebRequest]::Create("https://localhost:$port$Path")
     $request.Method = $Method
     if ($Method -eq 'POST') { $request.ContentLength = 0 }
     $request.Proxy = $null
     $request.Timeout = 5000
+    if ($Authenticated) {
+        $request.Headers['Authorization'] = 'Basic ' + [Convert]::ToBase64String(
+            [Text.Encoding]::UTF8.GetBytes("${account}:$testPassword"))
+    }
     try { $response = $request.GetResponse() }
     catch [Net.WebException] {
         if (-not $_.Exception.Response) { throw }
@@ -27,22 +52,23 @@ function Request([string]$Path, [string]$Method = 'GET') {
 }
 try {
     $null = New-Item -ItemType Directory -Path $sandbox
-    $folder = Join-Path $sandbox 'folder'
+    $null = New-Item -ItemType Directory -Path $shared
+    $folder = Join-Path $shared 'folder'
     $null = New-Item -ItemType Directory -Path $folder
-    [IO.File]::WriteAllText((Join-Path $sandbox 'hello & world.txt'), 'download content')
+    [IO.File]::WriteAllText((Join-Path $shared 'hello & world.txt'), 'download content')
     [IO.File]::WriteAllText((Join-Path $folder 'nested.txt'), 'nested content')
     foreach ($bad in @('..', '.', 'trailing.', 'space ', 'file:stream', 'a\b', 'a/b')) {
         $rejected = $false
-        try { $null = [WebFolderServer]::Resolve($sandbox, [string[]]@($bad)) }
+        try { $null = [WebFolderServer]::Resolve($shared, [string[]]@($bad)) }
         catch { $rejected = $true }
         Assert $rejected "Path validation allowed $bad"
     }
-    Assert ([WebFolderServer]::Resolve($sandbox, [string[]]@('folder', 'nested.txt')) -eq
+    Assert ([WebFolderServer]::Resolve($shared, [string[]]@('folder', 'nested.txt')) -eq
         (Join-Path $folder 'nested.txt')) 'Valid nested path was rejected.'
-    $link = Join-Path $sandbox 'junction'
+    $link = Join-Path $shared 'junction'
     $null = New-Item -ItemType Junction -Path $link -Target $folder
     $rejected = $false
-    try { $null = [WebFolderServer]::Resolve($sandbox, [string[]]@('junction', 'nested.txt')) }
+    try { $null = [WebFolderServer]::Resolve($shared, [string[]]@('junction', 'nested.txt')) }
     catch { $rejected = $true }
     Assert $rejected 'Junction traversal was allowed.'
 
@@ -50,13 +76,54 @@ try {
     $probe.Start()
     $port = $probe.LocalEndpoint.Port
     $probe.Stop()
+    $script:WebPort = $port
+    $script:WebConfigDirectory = Join-Path $sandbox 'config'
+    $script:WebTlsState = Join-Path $script:WebConfigDirectory 'https.json'
+    $certificate = Initialize-BrowserTls
+    [TestCertificatePin]::Thumbprint = $certificate.Thumbprint
+    [TestCertificatePin]::Install()
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $testPassword = 'Test!9a-' + [char]0x00E9 + [guid]::NewGuid().ToString('N')
+    $secret = ConvertTo-SecureString $testPassword -AsPlainText -Force
+    try {
+        $user = New-LocalUser -Name ('SMBTest' + [guid]::NewGuid().ToString('N').Substring(0, 10)) -Password $secret
+        Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+    } finally { $secret.Dispose() }
+    $account = "$env:COMPUTERNAME\$($user.Name)"
+    $identity = [WindowsSignIn]::Authenticate($account, $testPassword)
+    try { Assert ($identity.User.Value -eq $user.SID.Value) 'Windows credential validation failed.' }
+    finally { $identity.Dispose() }
+    $acl = Get-Acl -LiteralPath $shared
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+        $user.SID, 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    Set-Acl -LiteralPath $shared -AclObject $acl
+    $testShare = New-SmbShare -Name ('SMBTest-' + [guid]::NewGuid().ToString('N')) `
+        -Path $shared -ReadAccess $account -EncryptData $true
+    $secret = ConvertTo-SecureString $testPassword -AsPlainText -Force
+    try {
+        $credential = New-Object Management.Automation.PSCredential($account, $secret)
+        $testDrive = New-PSDrive -Name 'SMBTestDrive' -PSProvider FileSystem `
+            -Root "\\127.0.0.1\$($testShare.Name)" -Credential $credential -Scope Script
+        Assert ((Get-Content -LiteralPath 'SMBTestDrive:\hello & world.txt' -Raw) -eq 'download content') 'SMB credential access failed.'
+        $writeBlocked = $false
+        try { Set-Content -LiteralPath 'SMBTestDrive:\write-test.txt' -Value 'blocked' -ErrorAction Stop }
+        catch { $writeBlocked = $true }
+        Assert $writeBlocked 'Read-only SMB access permitted a write.'
+    } finally { $secret.Dispose() }
     $grant = New-Object BrowserGrant
     $grant.Name = 'Photos <script>'
-    $grant.Root = $sandbox
+    $grant.Root = $shared
     $grant.Token = 'TestTokenOnly'
+    $grant.AccountSid = $user.SID.Value
     $server = New-Object WebFolderServer
     $server.Update([BrowserGrant[]]@($grant))
     $server.Start($port)
+    Assert ((Request '/TestTokenOnly/' 'GET' $false).Status -eq 401) 'Anonymous requests must require sign-in.'
+    $validAccount = $account
+    try {
+        $account += 'Missing'
+        Assert ((Request '/TestTokenOnly/').Status -eq 401) 'Invalid credentials were accepted.'
+    } finally { $account = $validAccount }
     Assert ((Request '/').Status -eq 404) 'Root must not list shares.'
     Assert ((Request '/incorrect/').Status -eq 404) 'Unknown token was accepted.'
     $listing = Request '/TestTokenOnly/'
@@ -75,14 +142,36 @@ try {
     Assert ((Request '/TestTokenOnly/' 'POST').Status -eq 405) 'Write method was accepted.'
     $head = Request '/TestTokenOnly/hello%20%26%20world.txt' 'HEAD'
     Assert ($head.Status -eq 200 -and $head.Body.Length -eq 0) 'HEAD must not send a body.'
+    $grant.AccountSid = 'S-1-5-18'
+    $server.Update([BrowserGrant[]]@($grant))
+    Assert ((Request '/TestTokenOnly/').Status -eq 403) 'Unassigned account was allowed.'
+    $grant.AccountSid = $user.SID.Value
+    $server.Update([BrowserGrant[]]@($grant))
+    $denied = Join-Path $shared 'denied.txt'
+    [IO.File]::WriteAllText($denied, 'private')
+    $acl = Get-Acl -LiteralPath $denied
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+        $user.SID, 'Read', 'Deny')))
+    Set-Acl -LiteralPath $denied -AclObject $acl
+    Assert ((Request '/TestTokenOnly/denied.txt').Status -eq 403) 'Browser bypassed NTFS permissions.'
+    Assert ((Request '/TestTokenOnly/').Status -eq 200) 'An inaccessible file broke the folder listing.'
     $server.Update([BrowserGrant[]]@())
     Assert ((Request '/TestTokenOnly/').Status -eq 404) 'Revoked token still works.'
-    Write-Output 'PASS: HTTP listings/downloads, escaping, read-only methods, path/junction rejection, HEAD, and revocation.'
+    Write-Output 'PASS: SMB username/password and read-only access; HTTPS sign-in, account/NTFS enforcement, downloads, path checks, and revocation.'
 } finally {
     if ($server) { $server.Dispose() }
+    if ($testDrive) { Remove-PSDrive -Name $testDrive.Name -Force }
+    if ($testShare) { Remove-SmbShare -Name $testShare.Name -Force }
+    [Net.ServicePointManager]::ServerCertificateValidationCallback = $oldValidation
+    [Net.ServicePointManager]::SecurityProtocol = $oldProtocol
+    if ($certificate) {
+        $null = & "$env:SystemRoot\System32\netsh.exe" http delete sslcert "ipport=0.0.0.0:$port" 2>&1
+        Remove-Item -LiteralPath $certificate.PSPath -DeleteKey -Force
+    }
+    if ($user) { Remove-LocalUser -SID $user.SID }
     # Remove the junction itself before recursive test cleanup.
-    if (Test-Path -LiteralPath (Join-Path $sandbox 'junction')) {
-        [IO.Directory]::Delete((Join-Path $sandbox 'junction'))
+    if (Test-Path -LiteralPath (Join-Path $shared 'junction')) {
+        [IO.Directory]::Delete((Join-Path $shared 'junction'))
     }
     if (Test-Path -LiteralPath $sandbox) { Remove-Item -LiteralPath $sandbox -Recurse -Force }
 }

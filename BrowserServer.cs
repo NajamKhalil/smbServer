@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -12,6 +13,37 @@ public sealed class BrowserGrant
     public string Name;
     public string Root;
     public string Token;
+    public string AccountSid;
+}
+
+public static class WindowsSignIn
+{
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LogonUser(string name, string domain, string password,
+        int logonType, int provider, out IntPtr token);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    public static WindowsIdentity Authenticate(string account, string password)
+    {
+        if (String.IsNullOrWhiteSpace(account) || String.IsNullOrEmpty(password))
+            throw new UnauthorizedAccessException("Enter a Windows username and password.");
+        string name = account.Trim();
+        string domain = Environment.MachineName;
+        int separator = name.IndexOf('\\');
+        if (separator >= 0)
+        {
+            domain = name.Substring(0, separator);
+            if (domain == ".") domain = Environment.MachineName;
+            name = name.Substring(separator + 1);
+        }
+        else if (name.IndexOf('@') >= 0) domain = null;
+        IntPtr token;
+        if (!LogonUser(name, domain, password, 3, 0, out token))
+            throw new UnauthorizedAccessException("Windows could not sign in with that account and password.");
+        try { return new WindowsIdentity(token); }
+        finally { CloseHandle(token); }
+    }
 }
 
 public sealed class WebFolderServer : IDisposable
@@ -31,7 +63,10 @@ public sealed class WebFolderServer : IDisposable
 
     public void Start(int port)
     {
-        listener.Prefixes.Add("http://+:" + port + "/");
+        listener.Prefixes.Add("https://+:" + port + "/");
+        // Decode RFC 7617 UTF-8 credentials below. HttpListener's built-in Basic
+        // decoder uses the Windows legacy code page and corrupts Unicode passwords.
+        listener.AuthenticationSchemes = AuthenticationSchemes.Anonymous;
         listener.Start();
         var thread = new Thread(Accept);
         thread.IsBackground = true;
@@ -140,6 +175,44 @@ public sealed class WebFolderServer : IDisposable
 
     private void Serve(HttpListenerContext context)
     {
+        // Basic credentials are accepted only over TLS and validated by Windows.
+        if (!context.Request.IsSecureConnection)
+        {
+            context.Response.StatusCode = 403;
+            context.Response.Close();
+            return;
+        }
+        WindowsIdentity identity;
+        try
+        {
+            string header = context.Request.Headers["Authorization"];
+            if (header == null || !header.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException();
+            string credentials;
+            try
+            {
+                credentials = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(header.Substring(6)));
+            }
+            catch (FormatException) { throw new UnauthorizedAccessException(); }
+            catch (DecoderFallbackException) { throw new UnauthorizedAccessException(); }
+            int separator = credentials.IndexOf(':');
+            if (separator <= 0) throw new UnauthorizedAccessException();
+            identity = WindowsSignIn.Authenticate(credentials.Substring(0, separator), credentials.Substring(separator + 1));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            context.Response.StatusCode = 401;
+            context.Response.AddHeader("WWW-Authenticate", "Basic realm=\"SMB Share Manager\", charset=\"UTF-8\"");
+            context.Response.Close();
+            return;
+        }
+        using (identity)
+        using (identity.Impersonate())
+            ServeAuthenticated(context, identity.User.Value);
+    }
+
+    private void ServeAuthenticated(HttpListenerContext context, string accountSid)
+    {
         var response = context.Response;
         response.Headers["Cache-Control"] = "no-store";
         response.Headers["Referrer-Policy"] = "no-referrer";
@@ -162,6 +235,11 @@ public sealed class WebFolderServer : IDisposable
             if (grant == null)
             {
                 Reply(context, 404, "Link not found", "Ask the PC owner for a browser access link.");
+                return;
+            }
+            if (!String.Equals(grant.AccountSid, accountSid, StringComparison.Ordinal))
+            {
+                Reply(context, 403, "Access denied", "This Windows account is not allowed to access this folder.");
                 return;
             }
             var parts = new List<string>();
@@ -188,7 +266,11 @@ public sealed class WebFolderServer : IDisposable
                 foreach (string child in Directory.EnumerateFileSystemEntries(path))
                 {
                     if (++displayed > 5000) { html.Append("<li>Listing limited to 5,000 entries.</li>"); break; }
-                    FileAttributes attributes = File.GetAttributes(child);
+                    FileAttributes attributes;
+                    try { attributes = File.GetAttributes(child); }
+                    catch (UnauthorizedAccessException) { continue; }
+                    catch (FileNotFoundException) { continue; }
+                    catch (DirectoryNotFoundException) { continue; }
                     if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
                     string name = Path.GetFileName(child);
                     bool directory = (attributes & FileAttributes.Directory) != 0;

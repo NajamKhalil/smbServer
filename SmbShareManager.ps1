@@ -34,6 +34,9 @@ if ($Check) {
         'Get-NetFirewallRule', 'Set-NetFirewallRule', 'Remove-NetFirewallRule')) {
         $null = Get-Command $command -ErrorAction Stop
     }
+    foreach ($command in @('New-LocalUser', 'Get-LocalUser', 'Add-LocalGroupMember', 'Grant-SmbShareAccess')) {
+        $null = Get-Command $command -ErrorAction Stop
+    }
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs')
     if (-not (Test-ShareName 'Family Photos') -or (Test-ShareName 'bad\name') -or
@@ -167,6 +170,7 @@ function Enable-LanSharing {
 }
 
 . (Join-Path $PSScriptRoot 'BrowserAccess.ps1')
+. (Join-Path $PSScriptRoot 'SharingAccount.ps1')
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SMB Share Manager'
@@ -272,6 +276,9 @@ $null = Add-Button $create 'Folder permissions...' 304 211 195 {
         $shell.Namespace($path).Self.InvokeVerb('properties')
         $status.Text = 'Use the Security tab to review folder permissions.'
     }
+}
+$null = Add-Button $create 'Username / password...' 513 211 220 {
+    Invoke-UiAction { Show-SharingAccount }
 }
 
 $null = Add-Label $form 'Shared folders' 24 510 850 27
