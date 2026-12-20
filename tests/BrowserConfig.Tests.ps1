@@ -16,10 +16,13 @@ try {
         if ($script:WebGrants.Count -ne $count) { throw "Expected $count grants, got $($script:WebGrants.Count)" }
         for ($i = 0; $i -lt $count; $i++) {
             $grant = $script:WebGrants["share$i"]
-            if ($grant.Name -ne "share$i" -or $grant.Root -ne "C:\test$i" -or $grant.Token -ne ('a' * 43)) { throw "Grant $i did not round-trip" }
+            if ($grant.Name -ne "share$i" -or $grant.Root -ne "C:\test$i") { throw "Grant $i did not round-trip" }
         }
     }
-    '{"Name":"bad","Root":"C:\\test","Token":"bad"}' | Set-Content -LiteralPath $script:WebConfig -Encoding UTF8
+    '{"Name":"bad","Root":""}' | Set-Content -LiteralPath $script:WebConfig -Encoding UTF8
+    function Get-BrowserLanIp { '192.168.1.9' }
+    if ((Get-BrowserIpUrl 'share0') -ne 'https://192.168.1.9:8443') { throw 'Unexpected IP URL' }
+    if ((Get-BrowserUrl 'share1') -ne "https://$($env:COMPUTERNAME):8443") { throw 'Unexpected hostname URL' }
     $rejected = $false
     try { Initialize-BrowserAccess } catch {
         if ($_.Exception.Message -eq 'Invalid saved browser configuration.') { $rejected = $true } else { throw }

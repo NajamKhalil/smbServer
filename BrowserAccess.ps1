@@ -1,6 +1,8 @@
 ﻿$script:WebServer = $null
 $script:WebGrants = @{}
 $script:WebPort = 8443
+$script:RedirectFirewall = 'SmbShareManager-Browser-Redirect'
+$script:RedirectIp = $null
 $script:WebFirewall = 'SmbShareManager-Browser-Private-LAN'
 $script:WebConfigDirectory = Join-Path $env:ProgramData 'SMB Share Manager'
 $script:WebConfig = Join-Path $script:WebConfigDirectory 'browser.json'
@@ -25,7 +27,7 @@ function Initialize-BrowserConfigDirectory {
 function Save-BrowserConfig {
     Initialize-BrowserConfigDirectory
     $entries = @($script:WebGrants.Values | ForEach-Object {
-        @{ Name = $_.Name; Token = $_.Token; Root = $_.Root }
+        @{ Name = $_.Name; Root = $_.Root }
     })
     $temporary = Join-Path $script:WebConfigDirectory ([guid]::NewGuid().ToString() + '.tmp')
     try {
@@ -33,6 +35,34 @@ function Save-BrowserConfig {
         Move-Item -LiteralPath $temporary -Destination $script:WebConfig -Force
     } finally {
         if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+    }
+}
+
+function Stop-BrowserRedirect {
+    if (Get-NetFirewallRule -Name $script:RedirectFirewall -ErrorAction SilentlyContinue) {
+        Remove-NetFirewallRule -Name $script:RedirectFirewall
+    }
+    $script:RedirectIp = $null
+    if ($script:WebServer) { $script:WebServer.SetRedirect($null, 80) }
+}
+
+function Sync-BrowserRedirect {
+    try {
+        $ip = Get-BrowserLanIp
+        if ($ip -and $ip -eq $script:RedirectIp) { return }
+        Stop-BrowserRedirect
+        if (-not $ip) { return }
+        # Keep existing web servers and their firewall settings untouched.
+        if (Get-NetTCPConnection -State Listen -LocalPort 80 -ErrorAction SilentlyContinue) { return }
+        $script:WebServer.SetRedirect([Net.IPAddress]$ip, 80)
+        New-NetFirewallRule -Name $script:RedirectFirewall -DisplayName 'SMB Share Manager - HTTPS redirect' `
+            -Direction Inbound -Action Allow -Profile Private -Protocol TCP -LocalPort 80 -Program System `
+            -LocalAddress $ip -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block -ErrorAction Stop | Out-Null
+        $script:RedirectIp = $ip
+    } catch {
+        # The optional shortcut must never prevent direct HTTPS access.
+        Stop-BrowserRedirect
+        Write-Warning "IP shortcut unavailable. Use HTTPS on port $script:WebPort. $_"
     }
 }
 
@@ -57,7 +87,9 @@ function Sync-BrowserShares {
             $script:WebServer = $server
         }
         $script:WebServer.Update([BrowserGrant[]]$active)
+        Sync-BrowserRedirect
     } elseif ($script:WebServer) {
+        Stop-BrowserRedirect
         $script:WebServer.Dispose()
         $script:WebServer = $null
     }
@@ -75,7 +107,7 @@ function Get-BrowserLanIp {
 function Get-BrowserUrl([string]$Name) {
     $entry = $script:WebGrants[$Name]
     if (-not $entry) { throw 'Enable browser access for this folder first.' }
-    return "https://$($env:COMPUTERNAME):$($script:WebPort)/$($entry.Token)/"
+    return "https://$($env:COMPUTERNAME):$($script:WebPort)"
 }
 
 function Get-BrowserIpUrl([string]$Name) {
@@ -83,7 +115,7 @@ function Get-BrowserIpUrl([string]$Name) {
     if (-not $entry) { throw 'Enable browser access for this folder first.' }
     $ip = Get-BrowserLanIp
     if (-not $ip) { throw 'Connect this PC to a Private network first.' }
-    return "https://${ip}:$($script:WebPort)/$($entry.Token)/"
+    return "https://${ip}:$($script:WebPort)"
 }
 
 function Show-BrowserAccess {
@@ -95,7 +127,7 @@ function Show-BrowserAccess {
     $dialog.MinimizeBox = $false
     $dialog.StartPosition = 'CenterParent'
     $dialog.Font = $form.Font
-    $null = Add-Label $dialog 'Browse and download shared folders from any LAN device over HTTPS.' 20 20 700
+    $null = Add-Label $dialog 'One address opens all enabled folders you can browse after signing in.' 20 20 700
     $null = Add-Label $dialog 'Sign in with the same Windows account and password used for SMB.' 20 53 700
     $null = Add-Label $dialog 'Trust this PC''s exported certificate on your devices before entering credentials.' 20 77 700
     $choices = New-Object Windows.Forms.ComboBox
@@ -124,13 +156,9 @@ function Show-BrowserAccess {
             $share = Get-SmbShare -Name $name
             if (-not $script:WebGrants.ContainsKey($name)) {
                 $null = [WebFolderServer]::Resolve($share.Path, [string[]]@())
-                $bytes = New-Object byte[] 32
-                $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-                try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
                 $entry = New-Object BrowserGrant
                 $entry.Name = $name
                 $entry.Root = $share.Path
-                $entry.Token = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
                 $script:WebGrants[$name] = $entry
             }
             Sync-BrowserShares
@@ -152,16 +180,17 @@ function Show-BrowserAccess {
             $name = [string]$choices.SelectedItem
             $urlBox.Text = Get-BrowserIpUrl $name
             [Windows.Forms.Clipboard]::SetText($urlBox.Text)
-            $status.Text = 'IP link copied. Use it if the PC name does not open.'
+            $status.Text = if ($script:RedirectIp) { "HTTPS link copied. You can also type $script:RedirectIp in your browser." }
+                else { 'HTTPS link copied. Use the full address including the port.' }
         }
     }
-    $null = Add-Button $dialog 'Disable / revoke link' 320 225 170 {
+    $null = Add-Button $dialog 'Disable folder' 320 225 170 {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Select a folder first.' }
             $script:WebGrants.Remove([string]$choices.SelectedItem)
             Sync-BrowserShares
             Save-BrowserConfig
-            $urlBox.Text = 'Browser access disabled. The previous link is revoked.'
+            $urlBox.Text = 'Browser access disabled for this folder.'
         }
     }
     $null = Add-Button $dialog 'Export HTTPS certificate' 500 225 210 {
@@ -176,13 +205,12 @@ function Initialize-BrowserAccess {
     if (Test-Path -LiteralPath $script:WebConfig) {
         $entries = Get-Content -LiteralPath $script:WebConfig -Raw | ConvertFrom-Json
         foreach ($item in $entries) {
-            if ($item.Token -notmatch '^[A-Za-z0-9_-]{43}$' -or -not $item.Name -or -not $item.Root) {
+            if (-not $item.Name -or -not $item.Root) {
                 throw 'Invalid saved browser configuration.'
             }
             $entry = New-Object BrowserGrant
             $entry.Name = $item.Name
             $entry.Root = $item.Root
-            $entry.Token = $item.Token
             $script:WebGrants[$entry.Name] = $entry
         }
     }

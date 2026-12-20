@@ -113,33 +113,35 @@ try {
     $grant = New-Object BrowserGrant
     $grant.Name = 'Photos <script>'
     $grant.Root = $shared
-    $grant.Token = 'TestTokenOnly'
     $server = New-Object WebFolderServer
     $server.Update([BrowserGrant[]]@($grant))
     $server.Start($port)
-    Assert ((Request '/TestTokenOnly/' 'GET' $false).Status -eq 401) 'Anonymous requests must require sign-in.'
+    Assert ((Request '/' 'GET' $false).Status -eq 401) 'Anonymous requests must require sign-in.'
     $validAccount = $account
     try {
         $account += 'Missing'
-        Assert ((Request '/TestTokenOnly/').Status -eq 401) 'Invalid credentials were accepted.'
+        Assert ((Request '/').Status -eq 401) 'Invalid credentials were accepted.'
     } finally { $account = $validAccount }
-    Assert ((Request '/').Status -eq 404) 'Root must not list shares.'
-    Assert ((Request '/incorrect/').Status -eq 404) 'Unknown token was accepted.'
-    $listing = Request '/TestTokenOnly/'
+    $index = Request '/'
+    Assert ($index.Status -eq 200 -and $index.Body.Contains('Photos &lt;script&gt;')) 'Missing share on home page.'
+    Assert ($index.Body.Contains('/Photos%20%3Cscript%3E/')) 'Share URL was not encoded.'
+    Assert ((Request '/' 'HEAD').Status -eq 200) 'Home page HEAD failed.'
+    Assert ((Request '/incorrect/').Status -eq 404) 'Unknown share was accepted.'
+    $listing = Request '/Photos%20%3Cscript%3E/'
     Assert ($listing.Status -eq 200) 'Folder listing failed.'
     Assert ($listing.Body.Contains('Photos &lt;script&gt;')) 'Share title was not HTML escaped.'
     Assert ($listing.Body.Contains('hello &amp; world.txt')) 'Filename was not HTML escaped.'
     Assert (-not $listing.Body.Contains('junction')) 'Junction was listed.'
     Assert ($listing.Headers['Referrer-Policy'] -eq 'no-referrer') 'Referrer policy missing.'
-    $download = Request '/TestTokenOnly/hello%20%26%20world.txt'
+    $download = Request '/Photos%20%3Cscript%3E/hello%20%26%20world.txt'
     Assert ($download.Status -eq 200 -and $download.Body -eq 'download content') 'Download content mismatch.'
     Assert ($download.Headers['Content-Disposition'].StartsWith('attachment;')) 'Files must download as attachments.'
-    Assert ((Request '/TestTokenOnly/folder/nested.txt').Body -eq 'nested content') 'Nested download failed.'
-    Assert ((Request '/TestTokenOnly/folder/').Status -eq 200) 'Nested folder listing failed.'
-    Assert ((Request '/TestTokenOnly/missing.txt').Status -eq 404) 'Missing file must return 404.'
-    Assert ((Request '/TestTokenOnly/folder%2fnested.txt').Status -eq 403) 'Encoded separator was accepted.'
-    Assert ((Request '/TestTokenOnly/' 'POST').Status -eq 405) 'Write method was accepted.'
-    $head = Request '/TestTokenOnly/hello%20%26%20world.txt' 'HEAD'
+    Assert ((Request '/Photos%20%3Cscript%3E/folder/nested.txt').Body -eq 'nested content') 'Nested download failed.'
+    Assert ((Request '/Photos%20%3Cscript%3E/folder/').Status -eq 200) 'Nested folder listing failed.'
+    Assert ((Request '/Photos%20%3Cscript%3E/missing.txt').Status -eq 404) 'Missing file must return 404.'
+    Assert ((Request '/Photos%20%3Cscript%3E/folder%2fnested.txt').Status -eq 403) 'Encoded separator was accepted.'
+    Assert ((Request '/Photos%20%3Cscript%3E/' 'POST').Status -eq 405) 'Write method was accepted.'
+    $head = Request '/Photos%20%3Cscript%3E/hello%20%26%20world.txt' 'HEAD'
     Assert ($head.Status -eq 200 -and $head.Body.Length -eq 0) 'HEAD must not send a body.'
     $denied = Join-Path $shared 'denied.txt'
     [IO.File]::WriteAllText($denied, 'private')
@@ -147,10 +149,11 @@ try {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
         $user.SID, 'Read', 'Deny')))
     Set-Acl -LiteralPath $denied -AclObject $acl
-    Assert ((Request '/TestTokenOnly/denied.txt').Status -eq 403) 'Browser bypassed NTFS permissions.'
-    Assert ((Request '/TestTokenOnly/').Status -eq 200) 'An inaccessible file broke the folder listing.'
+    Assert ((Request '/Photos%20%3Cscript%3E/denied.txt').Status -eq 403) 'Browser bypassed NTFS permissions.'
+    Assert ((Request '/Photos%20%3Cscript%3E/').Status -eq 200) 'An inaccessible file broke the folder listing.'
     $server.Update([BrowserGrant[]]@())
-    Assert ((Request '/TestTokenOnly/').Status -eq 404) 'Revoked token still works.'
+    Assert ((Request '/Photos%20%3Cscript%3E/').Status -eq 404) 'Disabled share still works.'
+    Assert (-not (Request '/').Body.Contains('Photos')) 'Disabled share still listed.'
     Write-Output 'PASS: SMB username/password and read-only access; HTTPS sign-in, account/NTFS enforcement, downloads, path checks, and revocation.'
 } finally {
     if ($server) { $server.Dispose() }

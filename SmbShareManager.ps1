@@ -413,7 +413,7 @@ try { [System.Windows.Forms.Application]::Run($form) }
 finally {
     $webTimer.Stop()
     $webTimer.Dispose()
-    if ($script:WebServer) { $script:WebServer.Dispose() }
+    if ($script:WebServer) { $script:WebServer.Dispose(); $script:WebServer = $null; Stop-BrowserRedirect }
     $tray.Visible = $false
     $tray.Dispose()
     $trayMenu.Dispose()

@@ -56,6 +56,9 @@ try {
         }
         $browserConfig = Join-Path $env:ProgramData 'SMB Share Manager\browser.json'
         if (Test-Path -LiteralPath $browserConfig) { Remove-Item -LiteralPath $browserConfig -Force }
+        if (Get-NetFirewallRule -Name 'SmbShareManager-Browser-Redirect' -ErrorAction SilentlyContinue) {
+            Remove-NetFirewallRule -Name 'SmbShareManager-Browser-Redirect'
+        }
         if (Get-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN' -ErrorAction SilentlyContinue) {
             Remove-NetFirewallRule -Name 'SmbShareManager-Browser-Private-LAN'
         }

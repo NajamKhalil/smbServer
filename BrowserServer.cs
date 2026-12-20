@@ -12,7 +12,6 @@ public sealed class BrowserGrant
 {
     public string Name;
     public string Root;
-    public string Token;
 }
 
 public static class WindowsSignIn
@@ -49,19 +48,35 @@ public sealed class WebFolderServer : IDisposable
 {
     private readonly HttpListener listener = new HttpListener();
     private readonly object sync = new object();
-    private Dictionary<string, BrowserGrant> grants = new Dictionary<string, BrowserGrant>(StringComparer.Ordinal);
+    private Dictionary<string, BrowserGrant> grants = new Dictionary<string, BrowserGrant>(StringComparer.OrdinalIgnoreCase);
     private int active;
+    private int httpsPort;
+    private string redirectPrefix;
+
+    public void SetRedirect(IPAddress address, int port)
+    {
+        if (redirectPrefix != null)
+        {
+            listener.Prefixes.Remove(redirectPrefix);
+            redirectPrefix = null;
+        }
+        if (address == null) return;
+        string prefix = "http://" + address + ":" + port + "/";
+        listener.Prefixes.Add(prefix);
+        redirectPrefix = prefix;
+    }
     public bool IsRunning { get { return listener.IsListening; } }
 
     public void Update(BrowserGrant[] values)
     {
-        var next = new Dictionary<string, BrowserGrant>(StringComparer.Ordinal);
-        foreach (var value in values) next.Add(value.Token, value);
+        var next = new Dictionary<string, BrowserGrant>(StringComparer.OrdinalIgnoreCase);
+        foreach (var value in values) next[value.Name] = value;
         lock (sync) grants = next;
     }
 
     public void Start(int port)
     {
+        httpsPort = port;
         listener.Prefixes.Add("https://+:" + port + "/");
         // Decode RFC 7617 UTF-8 credentials below. HttpListener's built-in Basic
         // decoder uses the Windows legacy code page and corrupts Unicode passwords.
@@ -177,7 +192,12 @@ public sealed class WebFolderServer : IDisposable
         // Basic credentials are accepted only over TLS and validated by Windows.
         if (!context.Request.IsSecureConnection)
         {
-            context.Response.StatusCode = 403;
+            // Never challenge for credentials over HTTP or trust the Host header.
+            if (context.Request.RawUrl == "/" &&
+                (context.Request.HttpMethod == "GET" || context.Request.HttpMethod == "HEAD"))
+                context.Response.Redirect(new UriBuilder("https", context.Request.LocalEndPoint.Address.ToString(), httpsPort).Uri.AbsoluteUri);
+            else
+                context.Response.StatusCode = 403;
             context.Response.Close();
             return;
         }
@@ -210,6 +230,39 @@ public sealed class WebFolderServer : IDisposable
             ServeAuthenticated(context);
     }
 
+    private static string ShareUrl(BrowserGrant grant)
+    {
+        return "/" + Uri.EscapeDataString(grant.Name) + "/";
+    }
+
+    private void ShowShares(HttpListenerContext context)
+    {
+        List<BrowserGrant> snapshot;
+        lock (sync) snapshot = new List<BrowserGrant>(grants.Values);
+        snapshot.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        var html = new StringBuilder("<h1>Shared folders</h1><ul>");
+        int visible = 0;
+        foreach (var grant in snapshot)
+        {
+            // Probe list permission under the signed-in user's Windows identity.
+            try
+            {
+                string path = Resolve(grant.Root, new string[0]);
+                using (var locks = new DirectoryLocks(path))
+                using (var entries = Directory.EnumerateFileSystemEntries(path).GetEnumerator())
+                    entries.MoveNext();
+            }
+            catch (UnauthorizedAccessException) { continue; }
+            catch (IOException) { continue; }
+            html.Append("<li><a href='").Append(Html(ShareUrl(grant))).Append("'>")
+                .Append(Html(grant.Name)).Append("</a></li>");
+            visible++;
+        }
+        html.Append("</ul>");
+        if (visible == 0) html.Append("<p>No shared folders are available to this account.</p>");
+        Page(context, 200, html.ToString());
+    }
+
     private void ServeAuthenticated(HttpListenerContext context)
     {
         var response = context.Response;
@@ -227,10 +280,15 @@ public sealed class WebFolderServer : IDisposable
                 return;
             }
             string raw = context.Request.RawUrl.Split('?')[0];
+            if (raw == "/")
+            {
+                ShowShares(context);
+                return;
+            }
             string[] route = raw.Split('/');
             BrowserGrant grant = null;
             if (route.Length >= 2)
-                lock (sync) grants.TryGetValue(route[1], out grant);
+                lock (sync) grants.TryGetValue(Uri.UnescapeDataString(route[1]), out grant);
             if (grant == null)
             {
                 Reply(context, 404, "Link not found", "Ask the PC owner for a browser access link.");
@@ -247,17 +305,18 @@ public sealed class WebFolderServer : IDisposable
             {
             if (isDirectory)
             {
-                string url = "/" + grant.Token + "/";
+                string url = ShareUrl(grant);
                 foreach (string part in parts) url += Uri.EscapeDataString(part) + "/";
                 var html = new StringBuilder();
                 html.Append("<p class='muted'>Read-only browser access</p><h1>").Append(Html(grant.Name)).Append("</h1>");
                 html.Append("<p>").Append(Html("/" + String.Join("/", parts.ToArray()))).Append("</p><ul>");
                 if (parts.Count > 0)
                 {
-                    string parent = "/" + grant.Token + "/";
+                    string parent = ShareUrl(grant);
                     for (int i = 0; i < parts.Count - 1; i++) parent += Uri.EscapeDataString(parts[i]) + "/";
                     html.Append("<li><a href='").Append(Html(parent)).Append("'>← Parent folder</a></li>");
                 }
+                else html.Append("<li><a href='/'>All shared folders</a></li>");
                 int displayed = 0;
                 foreach (string child in Directory.EnumerateFileSystemEntries(path))
                 {
