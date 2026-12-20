@@ -6,7 +6,7 @@ SMB Share Manager is a lightweight desktop interface for Windows' built-in SMB
 server. Choose a folder, select who can access it, and copy a network path—without
 having to configure each share through Windows administration tools.
 
-[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.0.exe)
+[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.1.exe)
  · [All releases](https://github.com/NajamKhalil/smbServer/releases)
  · [Report an issue](https://github.com/NajamKhalil/smbServer/issues)
 
@@ -16,7 +16,7 @@ having to configure each share through Windows administration tools.
 - **Account-based permissions:** choose read-only or read/write access.
 - **Username and password controls:** create a local sharing account or verify an existing account.
 - **Encrypted SMB:** new shares require SMB 3 encryption.
-- **HTTPS browser access:** sign in with the allowed Windows account to browse and download.
+- **HTTPS browser access:** sign in with the same SMB Windows account to browse and download.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
@@ -35,7 +35,7 @@ No Python, .NET SDK, separate SMB server, or third-party runtime installation is
 
 ## Install
 
-1. Download **`SMB-Share-Manager-Setup-1.4.0.exe`** from the
+1. Download **`SMB-Share-Manager-Setup-1.4.1.exe`** from the
    [latest release](https://github.com/NajamKhalil/smbServer/releases/latest).
 2. Double-click the file and approve the Windows administrator prompt.
 3. Confirm installation. Open the app from its **system tray icon**
@@ -117,23 +117,22 @@ No SMB client is needed on the other device:
 
 1. Create an SMB share using the app.
 2. Click **Browser access...** and choose the shared folder.
-3. Enter the **Allowed account** (`MY-PC\username`) and click **Enable / copy link**.
-   This account must have a direct Allow entry on the SMB share.
+3. Click **Enable / copy link**. There is no separate browser account list.
 4. Click **Export HTTPS certificate** and transfer the public `.cer` file to your
    own client device. Trust that certificate using the device's certificate
    settings; compare its SHA-256 fingerprint with the one displayed by the app.
-5. Open the copied link in a browser on the LAN and sign in with the allowed
-   Windows username and password.
+5. Open the copied link in a browser on the LAN and sign in with the same Windows
+   account and password used for SMB access.
 
 The URL looks like `https://192.168.1.20:8443/<folder-access-token>/`. It opens a
 mobile-friendly folder listing; click subfolders to browse or files to download.
 The token is part of the link—opening the bare IP address does not list shares.
 You can replace the IP with the PC hostname if your network resolves it.
 
-**A link alone no longer grants access.** Windows validates the username and
+**A link alone grants no access.** Windows validates the same SMB username and
 password on each request. The browser server impersonates that user when reading
-files, so NTFS permissions apply. Browser downloads remain read-only even when
-the account has write access through SMB.
+files, so its folder permissions apply. Browser downloads remain read-only even
+when the account has write access through SMB.
 
 HTTPS uses a self-signed certificate created locally on the server PC. It is not
 automatically trusted by your devices. Establish certificate trust before entering
@@ -141,8 +140,8 @@ Windows credentials; do not treat a certificate warning as a normal login step.
 The certificate includes the PC name and IP addresses present when it is created.
 If an IP changes, use the PC hostname covered by the certificate.
 
-**Upgrading from v1.3:** old passwordless HTTP links are disabled. Enable browser
-access again with an allowed Windows account and copy the new HTTPS link.
+**From v1.3.1 onward:** browser links use the same Windows credentials as SMB.
+There is no separate browser account selection.
 
 - Access is opt-in per folder and read-only; no uploads, edits, or deletes.
 - Each folder receives a random link. **Disable / revoke link** prevents new
@@ -155,8 +154,7 @@ access again with an allowed Windows account and copy the new HTTPS link.
 - Keep the app running in the tray. Exiting stops the web server, while SMB
   continues working.
 - Stopping a share through the app revokes its browser link. Changes made outside
-  the app are checked every 30 seconds. Removed account access or a changed folder
-  path revokes the link. Shares with Deny entries cannot enable browser access.
+  the app are checked every 30 seconds. A changed folder path revokes the link.
 - Symbolic links/junctions are not served. Listings show up to 5,000 entries.
 - Browsers may remember Basic-auth credentials until closed; use a private window
   when testing another account.
@@ -191,7 +189,7 @@ access again with an allowed Windows account and copy the new HTTPS link.
 | App is already running | Open it from the system tray, including hidden icons. |
 | Browser link does not open | Keep the app running, use the full HTTPS URL including its token, and check the Private LAN and TCP 8443 firewall rule. |
 | Browser link returns unavailable | The file may be busy, inaccessible, or inside a symbolic link/junction. |
-| Browser rejects the account | Use the allowed Windows account and password, check its direct SMB Allow entry and NTFS permissions, and confirm it is enabled/unlocked. |
+| Browser rejects the account | Use the same account/password that works for SMB. Check its SMB share permissions and folder Security permissions, and confirm it is enabled/unlocked. |
 | Certificate warning | Trust the exported certificate on your client after checking its fingerprint. Use the hostname/IP covered by that certificate. |
 
 ## Uninstall
@@ -229,7 +227,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.4.0.exe
+dist/SMB-Share-Manager-Setup-1.4.1.exe
 dist/SHA256SUMS.txt
 ```
 

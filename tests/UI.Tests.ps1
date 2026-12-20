@@ -12,7 +12,7 @@ $verification = @'
 function Get-SmbShare { [pscustomobject]@{ Name = 'Test share'; Path = $root; Special = $false } }
 $body = (Get-Command Show-BrowserAccess).ScriptBlock.ToString().Replace(
     '$null = $dialog.ShowDialog($form)',
-    'if ($choices.Items.Count -ne 1 -or -not $browserAccount -or -not $urlBox.ReadOnly) { throw "Browser controls missing" }')
+    'if ($choices.Items.Count -ne 1 -or -not $urlBox.ReadOnly) { throw "Browser controls missing" }')
 Set-Item Function:Show-BrowserAccess ([scriptblock]::Create($body))
 Show-BrowserAccess
 $body = (Get-Command Show-SharingAccount).ScriptBlock.ToString().Replace(
@@ -20,7 +20,10 @@ $body = (Get-Command Show-SharingAccount).ScriptBlock.ToString().Replace(
     'if (-not $password.UseSystemPasswordChar -or -not $confirmation.UseSystemPasswordChar -or $confirmation.Enabled) { throw "Password controls are incorrect" }; $mode.SelectedIndex = 1; if (-not $confirmation.Enabled) { throw "New account confirmation missing" }')
 Set-Item Function:Show-SharingAccount ([scriptblock]::Create($body))
 Show-SharingAccount
-Write-Output 'PASS: main UI, browser account field, masked passwords, and new-account mode.'
+Write-Output 'PASS: main UI, shared SMB browser credentials, masked passwords, and new-account mode.'
 '@
+if ($source -match 'function Show-BrowserAccess[\s\S]*?(?=\r?\nfunction |\r?\n\. |\r?\n\$form = )' -and $Matches[0] -match 'Allowed account|AccountSid|browserAccount|Test-BrowserShareAccount') {
+    throw 'A separate browser account control remains.'
+}
 $source = $source.Replace('[System.Windows.Forms.Application]::Run($form)', $verification)
 & ([scriptblock]::Create($source))

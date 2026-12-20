@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # Requires elevation. Creates and removes an isolated Windows account, certificate,
 # HTTPS binding, SMB share and temporary files. Does not add firewall rules or trust certificates.
 $ErrorActionPreference = 'Stop'
@@ -114,7 +114,6 @@ try {
     $grant.Name = 'Photos <script>'
     $grant.Root = $shared
     $grant.Token = 'TestTokenOnly'
-    $grant.AccountSid = $user.SID.Value
     $server = New-Object WebFolderServer
     $server.Update([BrowserGrant[]]@($grant))
     $server.Start($port)
@@ -142,11 +141,6 @@ try {
     Assert ((Request '/TestTokenOnly/' 'POST').Status -eq 405) 'Write method was accepted.'
     $head = Request '/TestTokenOnly/hello%20%26%20world.txt' 'HEAD'
     Assert ($head.Status -eq 200 -and $head.Body.Length -eq 0) 'HEAD must not send a body.'
-    $grant.AccountSid = 'S-1-5-18'
-    $server.Update([BrowserGrant[]]@($grant))
-    Assert ((Request '/TestTokenOnly/').Status -eq 403) 'Unassigned account was allowed.'
-    $grant.AccountSid = $user.SID.Value
-    $server.Update([BrowserGrant[]]@($grant))
     $denied = Join-Path $shared 'denied.txt'
     [IO.File]::WriteAllText($denied, 'private')
     $acl = Get-Acl -LiteralPath $denied
@@ -175,3 +169,4 @@ try {
     }
     if (Test-Path -LiteralPath $sandbox) { Remove-Item -LiteralPath $sandbox -Recurse -Force }
 }
+

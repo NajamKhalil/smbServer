@@ -13,7 +13,6 @@ public sealed class BrowserGrant
     public string Name;
     public string Root;
     public string Token;
-    public string AccountSid;
 }
 
 public static class WindowsSignIn
@@ -208,10 +207,10 @@ public sealed class WebFolderServer : IDisposable
         }
         using (identity)
         using (identity.Impersonate())
-            ServeAuthenticated(context, identity.User.Value);
+            ServeAuthenticated(context);
     }
 
-    private void ServeAuthenticated(HttpListenerContext context, string accountSid)
+    private void ServeAuthenticated(HttpListenerContext context)
     {
         var response = context.Response;
         response.Headers["Cache-Control"] = "no-store";
@@ -237,11 +236,8 @@ public sealed class WebFolderServer : IDisposable
                 Reply(context, 404, "Link not found", "Ask the PC owner for a browser access link.");
                 return;
             }
-            if (!String.Equals(grant.AccountSid, accountSid, StringComparison.Ordinal))
-            {
-                Reply(context, 403, "Access denied", "This Windows account is not allowed to access this folder.");
-                return;
-            }
+            // Browser access uses the same SMB Windows credential. Authorization is
+            // enforced by NTFS when the server impersonates the signed-in account.
             var parts = new List<string>();
             for (int i = 2; i < route.Length; i++)
                 if (route[i].Length > 0) parts.Add(Uri.UnescapeDataString(route[i]));
