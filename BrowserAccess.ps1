@@ -64,14 +64,24 @@ function Sync-BrowserShares {
     if ($changed) { Save-BrowserConfig }
 }
 
+function Get-BrowserLanIp {
+    $privateIndexes = @(Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Private' |
+        Select-Object -ExpandProperty InterfaceIndex)
+    return Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
+        $_.InterfaceIndex -in $privateIndexes -and $_.IPAddress -notmatch '^(127\.|169\.254\.)'
+    } | Select-Object -First 1 -ExpandProperty IPAddress
+}
+
 function Get-BrowserUrl([string]$Name) {
     $entry = $script:WebGrants[$Name]
     if (-not $entry) { throw 'Enable browser access for this folder first.' }
-    $privateIndexes = @(Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Private' |
-        Select-Object -ExpandProperty InterfaceIndex)
-    $ip = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
-        $_.InterfaceIndex -in $privateIndexes -and $_.IPAddress -notmatch '^(127\.|169\.254\.)'
-    } | Select-Object -First 1 -ExpandProperty IPAddress
+    return "https://$($env:COMPUTERNAME):$($script:WebPort)/$($entry.Token)/"
+}
+
+function Get-BrowserIpUrl([string]$Name) {
+    $entry = $script:WebGrants[$Name]
+    if (-not $entry) { throw 'Enable browser access for this folder first.' }
+    $ip = Get-BrowserLanIp
     if (-not $ip) { throw 'Connect this PC to a Private network first.' }
     return "https://${ip}:$($script:WebPort)/$($entry.Token)/"
 }
@@ -100,11 +110,11 @@ function Show-BrowserAccess {
     $choices.Add_SelectedIndexChanged({
         if ($script:WebGrants.ContainsKey([string]$choices.SelectedItem)) {
             try { $urlBox.Text = Get-BrowserUrl ([string]$choices.SelectedItem) }
-            catch { $urlBox.Text = 'Enabled; connect to a Private network to copy its URL.' }
+            catch { $urlBox.Text = 'Enabled; select a folder and use Copy IP link if needed.' }
         } else { $urlBox.Text = 'Browser access is not enabled for this folder.' }
     })
     if ($choices.Items.Count -gt 0) { $choices.SelectedIndex = 0 }
-    $null = Add-Button $dialog 'Enable / copy link' 20 225 190 {
+    $null = Add-Button $dialog 'Enable / copy link' 20 225 160 {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Create an SMB share first.' }
             $name = [string]$choices.SelectedItem
@@ -136,7 +146,16 @@ function Show-BrowserAccess {
             $status.Text = 'Browser link copied. Sign in with the SMB account and its password.'
         }
     }
-    $null = Add-Button $dialog 'Disable / revoke link' 225 225 190 {
+    $null = Add-Button $dialog 'Copy IP link' 190 225 120 {
+        Invoke-UiAction {
+            if (-not $choices.SelectedItem) { throw 'Select a folder first.' }
+            $name = [string]$choices.SelectedItem
+            $urlBox.Text = Get-BrowserIpUrl $name
+            [Windows.Forms.Clipboard]::SetText($urlBox.Text)
+            $status.Text = 'IP link copied. Use it if the PC name does not open.'
+        }
+    }
+    $null = Add-Button $dialog 'Disable / revoke link' 320 225 170 {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Select a folder first.' }
             $script:WebGrants.Remove([string]$choices.SelectedItem)
@@ -145,10 +164,10 @@ function Show-BrowserAccess {
             $urlBox.Text = 'Browser access disabled. The previous link is revoked.'
         }
     }
-    $null = Add-Button $dialog 'Export HTTPS certificate' 430 225 270 {
+    $null = Add-Button $dialog 'Export HTTPS certificate' 500 225 210 {
         Invoke-UiAction { Export-BrowserCertificate }
     }
-    $null = Add-Label $dialog 'Port 8443 Â· Read-only Â· Uses SMB/NTFS permissions.' 20 285 700 28
+    $null = Add-Label $dialog 'Port 8443 · Read-only · Uses SMB/NTFS permissions.' 20 285 700 28
     $null = Add-Label $dialog 'Keep the app running in the tray. No passwords are stored in app settings.' 20 315 700 28
     try { $null = $dialog.ShowDialog($form) } finally { $dialog.Dispose() }
 }
@@ -169,4 +188,5 @@ function Initialize-BrowserAccess {
     }
     Sync-BrowserShares
 }
+
 
