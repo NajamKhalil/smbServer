@@ -6,7 +6,7 @@ $script:RedirectIp = $null
 $script:WebFirewall = 'SmbShareManager-Browser-Private-LAN'
 $script:WebConfigDirectory = Join-Path $env:ProgramData 'SMB Share Manager'
 $script:WebConfig = Join-Path $script:WebConfigDirectory 'browser.json'
-Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs')
+Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs') -ReferencedAssemblies 'System.Web.Extensions.dll'
 . (Join-Path $PSScriptRoot 'BrowserTls.ps1')
 
 function Initialize-BrowserConfigDirectory {
@@ -82,7 +82,7 @@ function Sync-BrowserShares {
         if (-not $script:WebServer) {
             $null = Initialize-BrowserTls
             $server = New-Object WebFolderServer
-            try { $server.Start($script:WebPort) }
+            try { $server.LoadAssets($PSScriptRoot); $server.Start($script:WebPort) }
             catch { $server.Dispose(); throw "Browser server could not start on port $($script:WebPort). $($_.Exception.Message)" }
             $script:WebServer = $server
         }
@@ -196,7 +196,7 @@ function Show-BrowserAccess {
     $null = Add-Button $dialog 'Export HTTPS certificate' 500 225 210 {
         Invoke-UiAction { Export-BrowserCertificate }
     }
-    $null = Add-Label $dialog 'Port 8443 · Read-only · Uses SMB/NTFS permissions.' 20 285 700 28
+    $null = Add-Label $dialog 'Port 8443 · Read/write follows your SMB share and folder permissions.' 20 285 700 28
     $null = Add-Label $dialog 'Keep the app running in the tray. No passwords are stored in app settings.' 20 315 700 28
     try { $null = $dialog.ShowDialog($form) } finally { $dialog.Dispose() }
 }
@@ -216,5 +216,4 @@ function Initialize-BrowserAccess {
     }
     Sync-BrowserShares
 }
-
 

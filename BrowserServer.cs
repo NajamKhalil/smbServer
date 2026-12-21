@@ -1,17 +1,76 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+using System.Web.Script.Serialization;
 
 public sealed class BrowserGrant
 {
     public string Name;
     public string Root;
+}
+
+internal static class SharePermissions
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShareInfo
+    {
+        public string Name;
+        public uint Type;
+        public string Remark;
+        public uint Permissions, MaxUses, CurrentUses;
+        public string Path, Password;
+        public uint Reserved;
+        public IntPtr Descriptor;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Mapping { public uint Read, Write, Execute, All; }
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int NetShareGetInfo(string server, string name, int level, out IntPtr buffer);
+    [DllImport("netapi32.dll")]
+    private static extern int NetApiBufferFree(IntPtr buffer);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AccessCheck(IntPtr descriptor, IntPtr token, uint desired, ref Mapping mapping,
+        IntPtr privileges, ref uint length, out uint granted, out bool allowed);
+
+    public static bool Allows(BrowserGrant grant, bool write)
+    {
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                // Query metadata as the service, then evaluate Windows' live share
+                // DACL against the signed-in user's token (including groups/denies).
+                int result;
+                using (WindowsIdentity.Impersonate(IntPtr.Zero))
+                    result = NetShareGetInfo(null, grant.Name, 502, out buffer);
+                if (result != 0 || buffer == IntPtr.Zero) return false;
+                var info = (ShareInfo)Marshal.PtrToStructure(buffer, typeof(ShareInfo));
+                if (!String.Equals(System.IO.Path.GetFullPath(info.Path).TrimEnd('\\'),
+                    System.IO.Path.GetFullPath(grant.Root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                var map = new Mapping { Read = 0x120089, Write = 0x120116, Execute = 0x1200A0, All = 0x1F01FF };
+                uint length = 4096, granted;
+                bool allowed;
+                IntPtr privileges = Marshal.AllocHGlobal((int)length);
+                try
+                {
+                    return AccessCheck(info.Descriptor, identity.Token, write ? map.Write : map.Read,
+                        ref map, privileges, ref length, out granted, out allowed) && allowed;
+                }
+                finally { Marshal.FreeHGlobal(privileges); }
+            }
+            finally { if (buffer != IntPtr.Zero) NetApiBufferFree(buffer); }
+        }
+    }
 }
 
 public static class WindowsSignIn
@@ -52,6 +111,22 @@ public sealed class WebFolderServer : IDisposable
     private int active;
     private int httpsPort;
     private string redirectPrefix;
+    private readonly Dictionary<string, byte[]> assets = new Dictionary<string, byte[]>();
+    private readonly string csrf;
+    private const long MaxUpload = 1024L * 1024 * 1024;
+
+    public WebFolderServer()
+    {
+        byte[] bytes = new byte[32];
+        using (var random = RandomNumberGenerator.Create()) random.GetBytes(bytes);
+        csrf = Convert.ToBase64String(bytes);
+    }
+
+    public void LoadAssets(string directory)
+    {
+        foreach (string name in new[] { "WebApp.html", "WebApp.css", "WebApp.js" })
+            assets[name] = File.ReadAllBytes(Path.Combine(directory, name));
+    }
 
     public void SetRedirect(IPAddress address, int port)
     {
@@ -121,14 +196,24 @@ public sealed class WebFolderServer : IDisposable
         foreach (string part in parts)
         {
             if (part.Length == 0) continue;
-            if (part == "." || part == ".." || part.EndsWith(".") || part.EndsWith(" ") ||
-                part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || part.IndexOf('/') >= 0 ||
-                part.IndexOf('\\') >= 0 || part.IndexOf(':') >= 0)
-                throw new UnauthorizedAccessException();
+            ValidateName(part);
             candidate = Path.Combine(candidate, part);
             CheckEntry(candidate);
         }
         return candidate;
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (String.IsNullOrWhiteSpace(name) || name.Length > 255 || name == "." || name == ".." ||
+            name.EndsWith(".") || name.EndsWith(" ") || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0 || name.IndexOf(':') >= 0 ||
+            name.StartsWith(".smb-upload-", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException();
+        string stem = name.Split('.')[0].ToUpperInvariant();
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+            System.Text.RegularExpressions.Regex.IsMatch(stem, @"^(COM|LPT)[0-9\u00b9\u00b2\u00b3]$"))
+            throw new UnauthorizedAccessException();
     }
 
     private static void CheckEntry(string path)
@@ -147,6 +232,64 @@ public sealed class WebFolderServer : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string name, uint access, uint sharing,
         IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, IntPtr info, uint size);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RenameInfo
+    {
+        public uint Replace;
+        public IntPtr Root;
+        public uint Length;
+        public char Name;
+    }
+
+    private static void RenameHandle(SafeFileHandle handle, string destination)
+    {
+        byte[] name = Encoding.Unicode.GetBytes(destination);
+        int offset = (int)Marshal.OffsetOf(typeof(RenameInfo), "Name");
+        int size = offset + name.Length;
+        IntPtr info = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.Copy(new byte[size], 0, info, size);
+            Marshal.WriteInt32(info, (int)Marshal.OffsetOf(typeof(RenameInfo), "Length"), name.Length);
+            Marshal.Copy(name, 0, IntPtr.Add(info, offset), name.Length);
+            if (!SetFileInformationByHandle(handle, 3, info, (uint)size)) ThrowFileError();
+        }
+        finally { Marshal.FreeHGlobal(info); }
+    }
+
+    private static void DeleteHandle(SafeFileHandle handle)
+    {
+        IntPtr info = Marshal.AllocHGlobal(1);
+        try
+        {
+            Marshal.WriteByte(info, 1);
+            if (!SetFileInformationByHandle(handle, 4, info, 1)) ThrowFileError();
+        }
+        finally { Marshal.FreeHGlobal(info); }
+    }
+
+    private static void ThrowFileError()
+    {
+        int error = Marshal.GetLastWin32Error();
+        if (error == 5) throw new UnauthorizedAccessException();
+        throw new IOException("The item already exists, is in use, or the folder is not empty.", new Win32Exception(error));
+    }
+
+    private static SafeFileHandle OpenForChange(string path)
+    {
+        var file = CreateFile(path, 0x10080, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        try
+        {
+            if (file.IsInvalid) ThrowFileError();
+            VerifyOpenedPath(file, path);
+            CheckEntry(path);
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
 
     private sealed class DirectoryLocks : IDisposable
     {
@@ -237,30 +380,29 @@ public sealed class WebFolderServer : IDisposable
 
     private void ShowShares(HttpListenerContext context)
     {
+        if (context.Request.QueryString["list"] != "1") { Asset(context, "WebApp.html"); return; }
         List<BrowserGrant> snapshot;
         lock (sync) snapshot = new List<BrowserGrant>(grants.Values);
         snapshot.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
-        var html = new StringBuilder("<h1>Shared folders</h1><ul>");
-        int visible = 0;
+        var entries = new List<object>();
         foreach (var grant in snapshot)
         {
-            // Probe list permission under the signed-in user's Windows identity.
             try
             {
+                if (!SharePermissions.Allows(grant, false)) continue;
                 string path = Resolve(grant.Root, new string[0]);
                 using (var locks = new DirectoryLocks(path))
-                using (var entries = Directory.EnumerateFileSystemEntries(path).GetEnumerator())
-                    entries.MoveNext();
+                using (var probe = Directory.EnumerateFileSystemEntries(path).GetEnumerator())
+                    probe.MoveNext();
             }
             catch (UnauthorizedAccessException) { continue; }
             catch (IOException) { continue; }
-            html.Append("<li><a href='").Append(Html(ShareUrl(grant))).Append("'>")
-                .Append(Html(grant.Name)).Append("</a></li>");
-            visible++;
+            entries.Add(new { name = grant.Name, url = ShareUrl(grant), directory = true,
+                size = (long?)null, modified = (string)null });
         }
-        html.Append("</ul>");
-        if (visible == 0) html.Append("<p>No shared folders are available to this account.</p>");
-        Page(context, 200, html.ToString());
+        Json(context, 200, new { name = "Shared folders", path = "/", parent = (string)null,
+            share = (string)null, canWrite = false, csrf = csrf, entries = entries,
+            user = WindowsIdentity.GetCurrent().Name, truncated = false });
     }
 
     private void ServeAuthenticated(HttpListenerContext context)
@@ -270,18 +412,22 @@ public sealed class WebFolderServer : IDisposable
         response.Headers["Referrer-Policy"] = "no-referrer";
         response.Headers["X-Content-Type-Options"] = "nosniff";
         response.Headers["X-Frame-Options"] = "DENY";
-        response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+        response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         try
         {
-            if (context.Request.HttpMethod != "GET" && context.Request.HttpMethod != "HEAD")
+            string method = context.Request.HttpMethod;
+            if (method != "GET" && method != "HEAD" && method != "POST")
             {
-                response.Headers["Allow"] = "GET, HEAD";
-                Reply(context, 405, "Read-only access", "Only browsing and downloading are supported.");
+                response.Headers["Allow"] = "GET, HEAD, POST";
+                Reply(context, 405, "Unsupported method", "Use the file manager controls.");
                 return;
             }
             string raw = context.Request.RawUrl.Split('?')[0];
             if (raw == "/")
             {
+                if (method == "POST") { Reply(context, 405, "Choose a folder", "Changes require a shared folder."); return; }
+                string asset = context.Request.QueryString["asset"];
+                if (asset == "WebApp.css" || asset == "WebApp.js") { Asset(context, asset); return; }
                 ShowShares(context);
                 return;
             }
@@ -294,33 +440,33 @@ public sealed class WebFolderServer : IDisposable
                 Reply(context, 404, "Link not found", "Ask the PC owner for a browser access link.");
                 return;
             }
-            // Browser access uses the same SMB Windows credential. Authorization is
-            // enforced by NTFS when the server impersonates the signed-in account.
+            if (!SharePermissions.Allows(grant, false)) throw new UnauthorizedAccessException();
             var parts = new List<string>();
             for (int i = 2; i < route.Length; i++)
                 if (route[i].Length > 0) parts.Add(Uri.UnescapeDataString(route[i]));
             string path = Resolve(grant.Root, parts.ToArray());
             bool isDirectory = Directory.Exists(path);
+            if (method == "POST")
+            {
+                if (!isDirectory) throw new UnauthorizedAccessException();
+                Mutate(context, grant, path);
+                return;
+            }
             using (var locks = new DirectoryLocks(isDirectory ? path : Path.GetDirectoryName(path)))
             {
             if (isDirectory)
             {
+                if (context.Request.QueryString["list"] != "1") { Asset(context, "WebApp.html"); return; }
                 string url = ShareUrl(grant);
                 foreach (string part in parts) url += Uri.EscapeDataString(part) + "/";
-                var html = new StringBuilder();
-                html.Append("<p class='muted'>Read-only browser access</p><h1>").Append(Html(grant.Name)).Append("</h1>");
-                html.Append("<p>").Append(Html("/" + String.Join("/", parts.ToArray()))).Append("</p><ul>");
-                if (parts.Count > 0)
-                {
-                    string parent = ShareUrl(grant);
-                    for (int i = 0; i < parts.Count - 1; i++) parent += Uri.EscapeDataString(parts[i]) + "/";
-                    html.Append("<li><a href='").Append(Html(parent)).Append("'>← Parent folder</a></li>");
-                }
-                else html.Append("<li><a href='/'>All shared folders</a></li>");
+                string parent = parts.Count == 0 ? "/" : ShareUrl(grant);
+                for (int i = 0; i < parts.Count - 1; i++) parent += Uri.EscapeDataString(parts[i]) + "/";
+                var entries = new List<object>();
                 int displayed = 0;
+                bool truncated = false;
                 foreach (string child in Directory.EnumerateFileSystemEntries(path))
                 {
-                    if (++displayed > 5000) { html.Append("<li>Listing limited to 5,000 entries.</li>"); break; }
+                    if (++displayed > 5000) { truncated = true; break; }
                     FileAttributes attributes;
                     try { attributes = File.GetAttributes(child); }
                     catch (UnauthorizedAccessException) { continue; }
@@ -328,12 +474,21 @@ public sealed class WebFolderServer : IDisposable
                     catch (DirectoryNotFoundException) { continue; }
                     if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
                     string name = Path.GetFileName(child);
+                    if (name.StartsWith(".smb-upload-", StringComparison.OrdinalIgnoreCase)) continue;
                     bool directory = (attributes & FileAttributes.Directory) != 0;
-                    html.Append("<li><a href='").Append(Html(url + Uri.EscapeDataString(name) + (directory ? "/" : "")));
-                    html.Append("'>").Append(directory ? "📁 " : "↓ ").Append(Html(name)).Append("</a></li>");
+                    try
+                    {
+                        var info = new FileInfo(child);
+                        entries.Add(new { name = name, url = url + Uri.EscapeDataString(name) + (directory ? "/" : ""),
+                            directory = directory, size = directory ? (long?)null : info.Length,
+                            modified = File.GetLastWriteTimeUtc(child).ToString("o") });
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
                 }
-                html.Append("</ul><footer>SMB Share Manager · Local network</footer>");
-                Page(context, 200, html.ToString());
+                Json(context, 200, new { name = parts.Count == 0 ? grant.Name : parts[parts.Count - 1],
+                    path = url, parent = parent, share = grant.Name, canWrite = SharePermissions.Allows(grant, true),
+                    csrf = csrf, entries = entries, user = WindowsIdentity.GetCurrent().Name, truncated = truncated });
             }
             else
             {
@@ -352,25 +507,113 @@ public sealed class WebFolderServer : IDisposable
         catch (DirectoryNotFoundException) { Reply(context, 404, "Not found", "This folder is no longer available."); }
         catch (UnauthorizedAccessException) { Reply(context, 403, "Unavailable", "This path cannot be accessed through the browser."); }
         catch (ArgumentException) { Reply(context, 400, "Invalid path", "Use the original browser link."); }
-        catch (IOException) { Reply(context, 409, "Unavailable", "The file may be busy. Try again later."); }
+        catch (IOException) { Reply(context, 409, "Unable to change this item", "The name may already exist, the item is busy, or the folder is not empty."); }
         finally { response.Close(); }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateDirectoryW")]
+    private static extern bool MakeDirectory(string path, IntPtr security);
+
+    private void Mutate(HttpListenerContext context, BrowserGrant grant, string directory)
+    {
+        string origin = context.Request.Headers["Origin"];
+        if (context.Request.Headers["X-SMB-CSRF"] != csrf ||
+            !String.Equals(origin, context.Request.Url.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException();
+        if (!SharePermissions.Allows(grant, true)) throw new UnauthorizedAccessException();
+        string name = context.Request.QueryString["name"];
+        ValidateName(name);
+        string destination = Path.Combine(directory, name);
+        using (var locks = new DirectoryLocks(directory))
+        {
+            switch (context.Request.QueryString["action"])
+            {
+                case "mkdir":
+                    if (!MakeDirectory(destination, IntPtr.Zero)) ThrowFileError();
+                    break;
+                case "rename":
+                    string newName = context.Request.QueryString["to"];
+                    ValidateName(newName);
+                    using (var file = OpenForChange(Resolve(directory, new[] { name })))
+                        RenameHandle(file, Path.Combine(directory, newName));
+                    break;
+                case "delete":
+                    using (var file = OpenForChange(Resolve(directory, new[] { name }))) DeleteHandle(file);
+                    break;
+                case "upload":
+                    long length = context.Request.ContentLength64;
+                    if (length < 0 || length > MaxUpload)
+                    {
+                        Reply(context, 413, "Upload too large", "Choose a file up to 1 GB.");
+                        return;
+                    }
+                    string temporary = Path.Combine(directory, ".smb-upload-" + Guid.NewGuid().ToString("N"));
+                    using (var handle = CreateFile(temporary, 0x40010000, 0, IntPtr.Zero, 1, 0x80, IntPtr.Zero))
+                    {
+                        if (handle.IsInvalid) ThrowFileError();
+                        bool completed = false;
+                        try
+                        {
+                            VerifyOpenedPath(handle, temporary);
+                            // The handle has DELETE access for atomic no-overwrite rename.
+                            using (var output = new FileStream(handle, FileAccess.Write))
+                            {
+                                try
+                                {
+                                    byte[] buffer = new byte[65536];
+                                    long remaining = length;
+                                    while (remaining > 0)
+                                    {
+                                        int read = context.Request.InputStream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                                        if (read == 0) throw new IOException("Upload interrupted.");
+                                        output.Write(buffer, 0, read);
+                                        remaining -= read;
+                                    }
+                                    output.Flush(true);
+                                    if (!SharePermissions.Allows(grant, true)) throw new UnauthorizedAccessException();
+                                    RenameHandle(handle, destination);
+                                    completed = true;
+                                }
+                                finally { if (!completed) DeleteHandle(handle); }
+                            }
+                        }
+                        finally
+                        {
+                            if (!completed && !handle.IsClosed) DeleteHandle(handle);
+                        }
+                    }
+                    break;
+                default:
+                    Reply(context, 400, "Unknown action", "Use upload, new folder, rename, or delete.");
+                    return;
+            }
+        }
+        Json(context, 200, new { ok = true });
     }
 
     private static void Reply(HttpListenerContext context, int code, string title, string message)
     {
-        Page(context, code, "<h1>" + Html(title) + "</h1><p>" + Html(message) + "</p>");
+        Json(context, code, new { error = title + ". " + message });
     }
 
-    private static void Page(HttpListenerContext context, int code, string body)
+    private static void Json(HttpListenerContext context, int code, object value)
     {
-        string document = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
-            "<title>SMB Share Manager</title><style>body{font:16px system-ui,sans-serif;max-width:850px;margin:40px auto;padding:0 20px;background:#f5f7fa;color:#192b44}" +
-            "h1{font-size:30px}ul{padding:0;list-style:none;background:white;border-radius:12px}li{border-bottom:1px solid #edf0f4}" +
-            "a{display:block;padding:15px;color:#145db0;text-decoration:none;overflow-wrap:anywhere}a:hover{background:#eaf2ff}" +
-            "footer,.muted{color:#62748a;font-size:14px}</style></head><body>" + body + "</body></html>";
-        byte[] data = Encoding.UTF8.GetBytes(document);
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        Send(context, code, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(serializer.Serialize(value)));
+    }
+
+    private void Asset(HttpListenerContext context, string name)
+    {
+        byte[] data;
+        if (!assets.TryGetValue(name, out data)) throw new FileNotFoundException();
+        string type = name.EndsWith(".js") ? "text/javascript" : name.EndsWith(".css") ? "text/css" : "text/html";
+        Send(context, 200, type + "; charset=utf-8", data);
+    }
+
+    private static void Send(HttpListenerContext context, int code, string type, byte[] data)
+    {
         context.Response.StatusCode = code;
-        context.Response.ContentType = "text/html; charset=utf-8";
+        context.Response.ContentType = type;
         context.Response.ContentLength64 = data.Length;
         if (context.Request.HttpMethod != "HEAD") context.Response.OutputStream.Write(data, 0, data.Length);
     }
