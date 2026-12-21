@@ -48,5 +48,16 @@
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><p id="dialog-description"></p><label id="dialog-label">Name<input id="dialog-input" autocomplete="off" maxlength="255"></label><div class="dialog-actions"><button id="dialog-cancel" type="button">Cancel</button><button id="dialog-submit" class="primary" type="submit">Save</button></div></form></dialog>
   <noscript>This file manager needs JavaScript enabled to browse and upload files.</noscript>
+  <dialog id="preview" class="preview">
+    <button id="preview-close" class="preview-close" aria-label="Close preview">×</button>
+    <div class="preview-body">
+      <img id="preview-image" hidden>
+      <embed id="preview-pdf" type="application/pdf" hidden width="100%" height="100%">
+      <div class="preview-toolbar">
+        <span id="preview-name" class="preview-name"></span>
+        <a id="preview-download" class="primary"><span data-icon="download"></span> Download</a>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>

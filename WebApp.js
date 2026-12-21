@@ -110,7 +110,18 @@ async function load(path) {
   }
 }
 function navigate(path) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path); }
-function openItem(item) { if (busy) return; if (item.directory) navigate(item.url); else { const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); } }
+function openItem(item) { if (busy) return; if (item.directory) navigate(item.url); else if (isPreviewable(item.name)) openPreview(item); else { const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); } }
+function isPreviewable(name) { return /\.(png|jpe?g|gif|webp|svg|bmp|ico|pdf)$/i.test(name); }
+function openPreview(item) {
+  const dialog = $('preview'); const image = $('preview-image'); const pdf = $('preview-pdf');
+  const name = $('preview-name'); const download = $('preview-download');
+  image.hidden = true; pdf.hidden = true;
+  name.textContent = item.name; download.href = item.url; download.download = item.name;
+  if (/\.pdf$/i.test(item.name)) { pdf.hidden = false; pdf.src = item.url + '?preview=1'; }
+  else { image.hidden = false; image.src = item.url + '?preview=1'; image.alt = item.name; }
+  dialog.showModal(); $('preview-close').focus();
+}
+function closePreview() { $('preview').close(); $('preview-image').src = ''; $('preview-pdf').src = ''; }
 function ask(title, description, initial, confirmText = 'Save', danger = false) {
   return new Promise(resolve => {
     $('dialog-title').textContent = title; $('dialog-description').textContent = description;
@@ -123,6 +134,8 @@ function ask(title, description, initial, confirmText = 'Save', danger = false) 
 }
 $('dialog-form').addEventListener('submit', e => { e.preventDefault(); $('dialog').close('ok'); });
 $('dialog-cancel').addEventListener('click', () => $('dialog').close('cancel'));
+$('preview-close').addEventListener('click', closePreview);
+$('preview').addEventListener('close', () => { $('preview-image').src = ''; $('preview-pdf').src = ''; });
 async function mutate(action, name, to) {
   const path = data.path; busy = true; controls();
   try {

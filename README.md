@@ -6,7 +6,7 @@ SMB Share Manager is a lightweight desktop interface for Windows' built-in SMB
 server. Choose a folder, select who can access it, and copy a network path—without
 having to configure each share through Windows administration tools.
 
-[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.2.exe)
+[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.5.1.exe)
  · [All releases](https://github.com/NajamKhalil/smbServer/releases)
  · [Report an issue](https://github.com/NajamKhalil/smbServer/issues)
 
@@ -16,7 +16,9 @@ having to configure each share through Windows administration tools.
 - **Account-based permissions:** choose read-only or read/write access.
 - **Username and password controls:** create a local sharing account or verify an existing account.
 - **Encrypted SMB:** new shares require SMB 3 encryption.
-- **HTTPS browser access:** sign in with the same SMB Windows account to browse and download.
+- **Drive-style web interface:** list/grid views, breadcrumbs, search, sorting, and mobile layout.
+- **Read/write browser access:** uploads, new folders, rename, and delete using your SMB account.
+- **HTTPS browser access:** sign in with the same SMB Windows account.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
@@ -35,7 +37,7 @@ No Python, .NET SDK, separate SMB server, or third-party runtime installation is
 
 ## Install
 
-1. Download **`SMB-Share-Manager-Setup-1.4.2.exe`** from the
+1. Download **`SMB-Share-Manager-Setup-1.5.1.exe`** from the
    [latest release](https://github.com/NajamKhalil/smbServer/releases/latest).
 2. Double-click the file and approve the Windows administrator prompt.
 3. Confirm installation. Open the app from its **system tray icon**
@@ -124,15 +126,44 @@ No SMB client is needed on the other device:
 5. Open the copied link in a browser on the LAN and sign in with the same Windows
    account and password used for SMB access.
 
-The URL looks like `https://192.168.1.20:8443/<folder-access-token>/`. It opens a
-mobile-friendly folder listing; click subfolders to browse or files to download.
-The token is part of the link—opening the bare IP address does not list shares.
-You can replace the IP with the PC hostname if your network resolves it.
+Open `https://192.168.1.20:8443` (substitute the PC's actual LAN address).
+The home page lists browser-enabled shares your account can access.
+If port 80 is available, typing the bare IP redirects to HTTPS automatically.
+Use **Copy IP link** if your network does not resolve the PC hostname.
+
+### Inline previews
+
+Images (PNG, JPEG, GIF, WebP, SVG, BMP, ICO) and PDFs open directly in the
+browser instead of downloading. Click a file to preview it; use **Download** in
+the preview toolbar to save it. Previews respect the same Windows sign-in and
+folder permissions.
 
 **A link alone grants no access.** Windows validates the same SMB username and
-password on each request. The browser server impersonates that user when reading
-files, so its folder permissions apply. Browser downloads remain read-only even
-when the account has write access through SMB.
+password on each request. The server checks the live SMB share ACL, including
+Windows group membership and Deny rules, then accesses files as the signed-in
+user. Both SMB share permissions and NTFS permissions apply.
+
+### The LAN Drive file manager
+
+- Switch between **list and grid** views; use breadcrumbs to move between folders.
+- Search filenames in the current folder and sort by name, modification date, or size.
+- Double-click folders to open them; use the download button for files.
+- **Upload files** or drag and drop multiple files into a writable folder.
+- **New folder**, **Rename**, and **Delete** work when your Windows account has
+  the necessary share and filesystem permissions.
+- Uploads are streamed, limited to **1 GB per file**, and support cancellation.
+  Existing filenames are never silently overwritten; rename a file before retrying.
+- Delete permanently removes files or **empty folders** after confirmation.
+  There is no web recycle bin. Nonempty folders must be emptied first.
+
+To enable writes, choose **Read and write** in the Windows app and use
+**Username / password...** to grant the account access to the selected share,
+including matching folder permissions. A read-only SMB share remains read-only
+in the browser even if NTFS permits writing. The badge reflects the share's access;
+individual folder/file permissions can impose additional restrictions.
+
+The UI is inspired by familiar cloud-drive layouts. Files stay on your PC; no
+Google account, external fonts, analytics, or cloud service is used.
 
 HTTPS uses a self-signed certificate created locally on the server PC. It is not
 automatically trusted by your devices. Establish certificate trust before entering
@@ -140,13 +171,8 @@ Windows credentials; do not treat a certificate warning as a normal login step.
 The certificate includes the PC name and IP addresses present when it is created.
 If an IP changes, use the PC hostname covered by the certificate.
 
-**From v1.3.1 onward:** browser links use the same Windows credentials as SMB.
-There is no separate browser account selection.
-
-- Access is opt-in per folder and read-only; no uploads, edits, or deletes.
-- Each folder receives a random link. **Disable / revoke link** prevents new
-  requests with that link; re-enabling generates a new link. Downloads already
-  in progress may finish.
+- Access is opt-in per shared folder. **Disable folder** removes it from the web
+  interface. Transfers already in progress may finish.
 - Only Private networks on the local subnet are allowed by the app's TCP 8443
   firewall rule. Existing firewall rules can independently permit access.
 - Links persist across app restarts in a protected configuration directory at
@@ -187,10 +213,13 @@ There is no separate browser account selection.
 | Older device cannot connect | The client must support SMB 3 encryption. |
 | Server service cannot start | A Windows policy may have disabled it; resolve that policy with your administrator. |
 | App is already running | Open it from the system tray, including hidden icons. |
-| Browser link does not open | Keep the app running, use the full HTTPS URL including its token, and check the Private LAN and TCP 8443 firewall rule. |
+| Browser link does not open | Keep the app running, use `https://PC-NAME:8443` or the current IP, and check the Private LAN and TCP 8443 firewall rule. |
 | Browser link returns unavailable | The file may be busy, inaccessible, or inside a symbolic link/junction. |
 | Browser rejects the account | Use the same account/password that works for SMB. Check its SMB share permissions and folder Security permissions, and confirm it is enabled/unlocked. |
 | Certificate warning | Trust the exported certificate on your client after checking its fingerprint. Use the hostname/IP covered by that certificate. |
+| Upload / rename / delete denied | Check both Read and write access on the SMB share and Modify permissions on the folder. Group/Deny entries also apply. |
+| Upload or rename conflicts | The destination name already exists; choose a different name. |
+| Folder cannot be deleted | Delete its contents first. Nonempty folders are not recursively deleted. |
 
 ## Uninstall
 
@@ -227,7 +256,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.4.2.exe
+dist/SMB-Share-Manager-Setup-1.5.1.exe
 dist/SHA256SUMS.txt
 ```
 
@@ -266,6 +295,7 @@ These checks do not replace installation, reboot, and cross-device testing on Wi
 | `Setup.ps1` | Installation, startup registration, and uninstall |
 | `BrowserAccess.ps1` | Browser controls, persistent links, and LAN firewall configuration |
 | `BrowserServer.cs` | HTTPS server, Windows sign-in, and impersonated file access |
+| `WebApp.html`, `WebApp.css`, `WebApp.js` | Self-contained LAN Drive browser UI |
 | `BrowserTls.ps1` | Local HTTPS certificate creation, binding, and public export |
 | `SharingAccount.ps1` | Username/password controls and Windows account provisioning |
 | `installer/` | C# installer launcher and administrator manifest |
