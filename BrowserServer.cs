@@ -115,46 +115,6 @@ public sealed class WebFolderServer : IDisposable
     private readonly string csrf;
     private const long MaxUpload = 1024L * 1024 * 1024;
 
-    private static readonly Dictionary<string, string> MimeTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        { ".jpg", "image/jpeg" },
-        { ".jpeg", "image/jpeg" },
-        { ".png", "image/png" },
-        { ".gif", "image/gif" },
-        { ".webp", "image/webp" },
-        { ".svg", "image/svg+xml" },
-        { ".bmp", "image/bmp" },
-        { ".ico", "image/x-icon" },
-        { ".pdf", "application/pdf" },
-        { ".txt", "text/plain" },
-        { ".html", "text/html" },
-        { ".htm", "text/html" },
-        { ".css", "text/css" },
-        { ".js", "application/javascript" },
-        { ".json", "application/json" },
-        { ".xml", "application/xml" },
-        { ".zip", "application/zip" },
-    };
-
-    private static string MimeFor(string extension)
-    {
-        string mime;
-        return MimeTypes.TryGetValue(extension, out mime) ? mime : null;
-    }
-
-    private static string FileNameHeader(string name, bool inline_)
-    {
-        var ascii = new StringBuilder();
-        foreach (char c in name)
-        {
-            if (c < 128) ascii.Append(c);
-            else ascii.Append('_');
-        }
-        var encoded = Uri.EscapeDataString(name);
-        var disposition = inline_ ? "inline" : "attachment";
-        return disposition + "; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
-    }
-
     public WebFolderServer()
     {
         byte[] bytes = new byte[32];
@@ -532,15 +492,11 @@ public sealed class WebFolderServer : IDisposable
             }
             else
             {
-                bool preview = context.Request.QueryString["preview"] == "1";
-                string extension = Path.GetExtension(path);
-                string mime = MimeFor(extension);
-                bool inlineable = !String.IsNullOrEmpty(mime) && (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) || mime == "application/pdf");
                 using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     VerifyOpenedPath(file.SafeFileHandle, path);
-                    response.ContentType = mime ?? "application/octet-stream";
-                    response.Headers["Content-Disposition"] = FileNameHeader(Path.GetFileName(path), preview && inlineable);
+                    response.ContentType = "application/octet-stream";
+                    response.Headers["Content-Disposition"] = "attachment; filename=\"download\"; filename*=UTF-8''" + Uri.EscapeDataString(Path.GetFileName(path));
                     response.ContentLength64 = file.Length;
                     if (context.Request.HttpMethod == "GET") file.CopyTo(response.OutputStream);
                 }

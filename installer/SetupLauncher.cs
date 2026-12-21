@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Install SMB Share Manager for Windows local-network folder sharing")]
 [assembly: AssemblyCompany("Najam Khalil")]
 [assembly: AssemblyProduct("SMB Share Manager")]
-[assembly: AssemblyVersion("1.5.1.0")]
-[assembly: AssemblyFileVersion("1.5.1.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 internal static class SetupLauncher
 {
