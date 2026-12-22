@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 using System.Web.Script.Serialization;
@@ -73,6 +76,681 @@ internal static class SharePermissions
     }
 }
 
+internal sealed class MediaJob
+{
+    public string Key;
+    public volatile string Output;
+    public volatile string State = "working";
+    public volatile int Percent;
+    public volatile string Message = "Preparing video\u2026";
+    public DateTime Started = DateTime.UtcNow;
+    public WindowsIdentity Identity;
+}
+
+// Converts share videos that the browser cannot play into a cached MP4 (lossless
+// remux of H.264) or WebM (VP9) copy. FFmpeg runs with the signed-in user's
+// token through CreateProcessWithTokenW, because CreateProcess ignores thread
+// impersonation; the service account never reads the user's files with its own
+// privileges.
+internal static class MediaTools
+{
+    private const int MaxJobs = 3;
+    private const int MaxMinutes = 180;
+    private const int StatusDllInitFailed = unchecked((int)0xC0000142);
+    private static readonly object Sync = new object();
+    private static readonly Dictionary<string, MediaJob> Jobs = new Dictionary<string, MediaJob>(StringComparer.OrdinalIgnoreCase);
+    private static readonly List<IntPtr> Running = new List<IntPtr>();
+    private static readonly Regex DurationRx = new Regex(@"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)", RegexOptions.Compiled);
+    private static readonly Regex VideoRx = new Regex(@"Stream #\d+:\d+.*?Video:\s*([A-Za-z0-9_]+)", RegexOptions.Compiled);
+    private static readonly Regex AudioRx = new Regex(@"Stream #\d+:\d+.*?Audio:\s*([A-Za-z0-9_]+)", RegexOptions.Compiled);
+    private static readonly Regex TimeRx = new Regex(@"out_time_(?:us|ms)=(\d+)", RegexOptions.Compiled);
+    private static string appDirectory;
+    private static string ffmpeg;
+    private static bool searched;
+    private static string cacheRoot;
+    private static DateTime lastCleanup = DateTime.MinValue;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation
+    {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessWithTokenW(IntPtr token, uint logonFlags, string applicationName,
+        StringBuilder commandLine, uint creationFlags, IntPtr environment, string currentDirectory,
+        ref StartupInfo startupInfo, out ProcessInformation processInfo);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(IntPtr existingToken, uint desiredAccess, IntPtr attributes,
+        int impersonationLevel, int tokenType, out IntPtr newToken);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CreatePipe(out IntPtr readPipe, out IntPtr writePipe, IntPtr attributes, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out int exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    public static void SetAppDirectory(string directory)
+    {
+        lock (Sync) { appDirectory = directory; ffmpeg = null; searched = false; }
+    }
+
+    public static string FFmpegPath()
+    {
+        lock (Sync)
+        {
+            if (searched) return ffmpeg;
+            searched = true;
+            var candidates = new List<string>();
+            if (!String.IsNullOrEmpty(appDirectory))
+            {
+                candidates.Add(Path.Combine(appDirectory, "ffmpeg.exe"));
+                // Source checkouts keep the downloaded build under dist\ffmpeg.
+                candidates.Add(Path.Combine(appDirectory, "dist", "ffmpeg", "bin", "ffmpeg.exe"));
+            }
+            string path = Environment.GetEnvironmentVariable("PATH");
+            if (path != null)
+                foreach (string part in path.Split(';'))
+                {
+                    string trimmed = part.Trim().Trim('"');
+                    if (trimmed.Length > 0) candidates.Add(Path.Combine(trimmed, "ffmpeg.exe"));
+                }
+            foreach (string candidate in candidates)
+            {
+                try { if (File.Exists(candidate)) { ffmpeg = candidate; break; } }
+                catch (ArgumentException) { }
+                catch (IOException) { }
+            }
+            return ffmpeg;
+        }
+    }
+
+    public static MediaJob Start(string input, string sid, string tool, Func<WindowsIdentity> logon)
+    {
+        var info = new FileInfo(input);
+        string key = Key(input, info.Length, info.LastWriteTimeUtc.Ticks);
+        string id = sid + "|" + key;
+        lock (Sync)
+        {
+            MediaJob existing;
+            if (Jobs.TryGetValue(id, out existing))
+            {
+                if (existing.State == "working" || existing.State == "error") return existing;
+                if (existing.Output != null && File.Exists(existing.Output)) return existing;
+                Jobs.Remove(id);
+            }
+            int working = 0;
+            foreach (MediaJob item in Jobs.Values) if (item.State == "working") working++;
+            var job = new MediaJob { Key = key };
+            if (working >= MaxJobs)
+            {
+                job.State = "error";
+                job.Message = "Several videos are already being prepared. Wait a moment and try again.";
+                return job;
+            }
+            // Media requests authenticate with a network logon token, which cannot
+            // start a process; ask for an interactive logon token for the worker.
+            job.Identity = logon();
+            if (job.Identity == null) throw new UnauthorizedAccessException("Windows could not sign in with that account and password.");
+            Jobs[id] = job;
+            MediaJob queued = job;
+            // Do not flow the request thread's impersonation into the worker: the
+            // worker sets up the cache folder as the service account, then launches
+            // FFmpeg with the captured user token.
+            using (ExecutionContext.SuppressFlow())
+                ThreadPool.QueueUserWorkItem(delegate { Prepare(queued, input, sid, tool); });
+            return job;
+        }
+    }
+
+    // Converted copies are kept per Windows account, so each lookup is scoped to
+    // the signed-in user's SID.
+    public static string OutputFor(string input, string sid)
+    {
+        string key;
+        try
+        {
+            var info = new FileInfo(input);
+            key = Key(input, info.Length, info.LastWriteTimeUtc.Ticks);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        lock (Sync)
+        {
+            MediaJob job;
+            if (!Jobs.TryGetValue(sid + "|" + key, out job)) return null;
+            if (job.State != "ready" || job.Output == null || !File.Exists(job.Output)) return null;
+            return job.Output;
+        }
+    }
+
+    public static void Stop()
+    {
+        lock (Sync)
+        {
+            foreach (IntPtr process in Running) TerminateProcess(process, 1);
+            Running.Clear();
+        }
+    }
+
+    private static void Prepare(MediaJob job, string input, string sid, string tool)
+    {
+        string part = null;
+        try
+        {
+            string directory = UserDirectory(sid);
+            Cleanup(directory);
+            double duration;
+            string video, audio;
+            if (!Probe(job.Identity, tool, input, out duration, out video, out audio))
+            {
+                job.Message = "This file is not a video that can be played in a browser.";
+                return;
+            }
+            // H.264 in a container the browser rejects (MKV, AVI, TS) only needs a
+            // container change; everything else is re-encoded to VP9/Opus WebM.
+            bool remux = video == "h264" && (audio == null || audio == "aac" || audio == "mp3");
+            string extension = remux ? ".mp4" : ".webm";
+            part = Path.Combine(directory, job.Key + ".part" + extension);
+            if (File.Exists(part)) File.Delete(part);
+            var errors = new StringBuilder();
+            bool timedOut;
+            int exitCode = RunTool(job.Identity, tool, Arguments(remux, input, part),
+                delegate(string line)
+                {
+                    if (duration <= 0) return;
+                    Match match = TimeRx.Match(line);
+                    if (!match.Success) return;
+                    long microseconds;
+                    if (!Int64.TryParse(match.Groups[1].Value, out microseconds)) return;
+                    int percent = (int)Math.Min(99, microseconds / (duration * 10000));
+                    if (percent > job.Percent) job.Percent = percent;
+                },
+                delegate(string line) { lock (errors) { if (errors.Length < 4000) errors.AppendLine(line); } },
+                MaxMinutes * 60000, out timedOut);
+            if (timedOut)
+            {
+                job.Message = "This video took too long to prepare. Download it to play it locally.";
+                return;
+            }
+            if (exitCode != 0 || !File.Exists(part))
+            {
+                job.Message = Failure(errors.ToString());
+                return;
+            }
+            string output = Path.Combine(directory, job.Key + extension);
+            if (File.Exists(output)) File.Delete(output);
+            File.Move(part, output);
+            part = null;
+            job.Output = output;
+            job.Percent = 100;
+            job.State = "ready";
+        }
+        catch (Exception error)
+        {
+            job.Message = "This video could not be prepared. " + error.Message;
+        }
+        finally
+        {
+            if (job.State != "ready") job.State = "error";
+            if (part != null)
+                try { File.Delete(part); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (job.Identity != null)
+                try { job.Identity.Dispose(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private static string Failure(string errors)
+    {
+        string text = errors.Trim();
+        if (text.Length > 300) text = text.Substring(text.Length - 300);
+        return "This video could not be prepared. Download it to play it locally." +
+            (text.Length == 0 ? "" : " (" + text.Replace("\r", " ").Replace("\n", " ").Trim() + ")");
+    }
+
+    private static bool Probe(WindowsIdentity identity, string tool, string input,
+        out double duration, out string video, out string audio)
+    {
+        duration = 0;
+        video = null;
+        audio = null;
+        var text = new StringBuilder();
+        bool timedOut;
+        RunTool(identity, tool, "-hide_banner -nostdin -protocol_whitelist file -i \"" + input + "\"",
+            null, delegate(string line) { lock (text) { if (text.Length < 200000) text.AppendLine(line); } },
+            30000, out timedOut);
+        if (timedOut) return false;
+        string output;
+        lock (text) output = text.ToString();
+        Match match = DurationRx.Match(output);
+        if (match.Success)
+            duration = Int32.Parse(match.Groups[1].Value) * 3600 + Int32.Parse(match.Groups[2].Value) * 60 +
+                Double.Parse(match.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+        Match videoMatch = VideoRx.Match(output);
+        if (videoMatch.Success) video = videoMatch.Groups[1].Value.ToLowerInvariant();
+        Match audioMatch = AudioRx.Match(output);
+        if (audioMatch.Success) audio = audioMatch.Groups[1].Value.ToLowerInvariant();
+        return video != null;
+    }
+
+    private static string Arguments(bool remux, string input, string output)
+    {
+        string common = "-nostdin -hide_banner -loglevel warning -nostats -progress pipe:1 -y -protocol_whitelist file -i \"" + input +
+            "\" -map 0:V:0 -map 0:a:0? -sn -dn ";
+        if (remux) return common + "-c copy -movflags +faststart -f mp4 \"" + output + "\"";
+        return common + "-c:v libvpx-vp9 -pix_fmt yuv420p -crf 34 -b:v 0 -row-mt 1 -deadline realtime -cpu-used 8 " +
+            "-vf scale=trunc(iw/2)*2:trunc(ih/2)*2 -c:a libopus -b:a 128k -ac 2 -f webm \"" + output + "\"";
+    }
+
+    // Start FFmpeg with an explicit user token. Thread impersonation alone is not
+    // enough: CreateProcess uses the service's primary token.
+    private static int RunTool(WindowsIdentity identity, string tool, string arguments,
+        Action<string> onOutput, Action<string> onError, int timeoutMs, out bool timedOut)
+    {
+        IntPtr token = IntPtr.Zero;
+        try
+        {
+            if (!DuplicateTokenEx(identity.Token, 0x02000000, IntPtr.Zero, 2, 1, out token))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            int exitCode;
+            ExecuteTool(token, tool, arguments, onOutput, onError, timeoutMs, out timedOut, out exitCode);
+            if (timedOut || exitCode != StatusDllInitFailed) return exitCode;
+            // A fresh logon session cannot open the desktop inherited from this
+            // process until its user SID is added to the window station and desktop
+            // DACLs. Grant that for the life of the process, then retry once.
+            string sid = identity.User.Value;
+            bool granted = DesktopAccess.Acquire(identity.User);
+            try
+            {
+                ExecuteTool(token, tool, arguments, onOutput, onError, timeoutMs, out timedOut, out exitCode);
+                return exitCode;
+            }
+            finally
+            {
+                if (granted) DesktopAccess.Release(sid);
+            }
+        }
+        finally
+        {
+            if (token != IntPtr.Zero) CloseHandle(token);
+        }
+    }
+
+    private static void ExecuteTool(IntPtr token, string tool, string arguments,
+        Action<string> onOutput, Action<string> onError, int timeoutMs, out bool timedOut, out int exitCode)
+    {
+        timedOut = false;
+        exitCode = -1;
+        IntPtr inRead = IntPtr.Zero, inWrite = IntPtr.Zero;
+        IntPtr outRead = IntPtr.Zero, outWrite = IntPtr.Zero;
+        IntPtr errRead = IntPtr.Zero, errWrite = IntPtr.Zero;
+        IntPtr ownedProcess = IntPtr.Zero, ownedThread = IntPtr.Zero;
+        var readers = new List<Thread>();
+        try
+        {
+            if (!CreatePipe(out inRead, out inWrite, IntPtr.Zero, 0) ||
+                !CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0) ||
+                !CreatePipe(out errRead, out errWrite, IntPtr.Zero, 0))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            // Only the child ends may be inherited but all three ends are made
+            // inheritable here; the parent closes its copies right after start.
+            SetHandleInformation(inRead, 1, 1);
+            SetHandleInformation(inWrite, 1, 0);
+            SetHandleInformation(outRead, 1, 0);
+            SetHandleInformation(outWrite, 1, 1);
+            SetHandleInformation(errRead, 1, 0);
+            SetHandleInformation(errWrite, 1, 1);
+            var startup = new StartupInfo();
+            startup.cb = Marshal.SizeOf(typeof(StartupInfo));
+            startup.dwFlags = 0x100;
+            startup.hStdInput = inRead;
+            startup.hStdOutput = outWrite;
+            startup.hStdError = errWrite;
+            var command = new StringBuilder("\"" + tool + "\" " + arguments);
+            ProcessInformation process;
+            if (!CreateProcessWithTokenW(token, 0, tool, command, 0x08000000, IntPtr.Zero, null, ref startup, out process))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            ownedProcess = process.hProcess;
+            ownedThread = process.hThread;
+            CloseHandle(inRead); inRead = IntPtr.Zero;
+            CloseHandle(inWrite); inWrite = IntPtr.Zero;
+            CloseHandle(outWrite); outWrite = IntPtr.Zero;
+            CloseHandle(errWrite); errWrite = IntPtr.Zero;
+            readers.Add(StartReader(outRead, onOutput)); outRead = IntPtr.Zero;
+            readers.Add(StartReader(errRead, onError)); errRead = IntPtr.Zero;
+            lock (Sync) Running.Add(ownedProcess);
+            uint wait = WaitForSingleObject(ownedProcess, timeoutMs < 0 ? 0xFFFFFFFF : (uint)timeoutMs);
+            if (wait != 0)
+            {
+                timedOut = true;
+                TerminateProcess(ownedProcess, 1);
+                WaitForSingleObject(ownedProcess, 5000);
+            }
+            GetExitCodeProcess(ownedProcess, out exitCode);
+            foreach (Thread reader in readers) reader.Join(2000);
+        }
+        finally
+        {
+            foreach (Thread reader in readers) { try { if (!reader.Join(200)) reader.Abort(); } catch (ThreadStateException) { } }
+            if (ownedProcess != IntPtr.Zero)
+            {
+                lock (Sync) Running.Remove(ownedProcess);
+                CloseHandle(ownedProcess);
+            }
+            if (ownedThread != IntPtr.Zero) CloseHandle(ownedThread);
+            if (inRead != IntPtr.Zero) CloseHandle(inRead);
+            if (inWrite != IntPtr.Zero) CloseHandle(inWrite);
+            if (outRead != IntPtr.Zero) CloseHandle(outRead);
+            if (outWrite != IntPtr.Zero) CloseHandle(outWrite);
+            if (errRead != IntPtr.Zero) CloseHandle(errRead);
+            if (errWrite != IntPtr.Zero) CloseHandle(errWrite);
+        }
+    }
+
+    private static Thread StartReader(IntPtr handle, Action<string> callback)
+    {
+        var stream = new FileStream(new SafeFileHandle(handle, true), FileAccess.Read, 4096, false);
+        var thread = new Thread(delegate()
+        {
+            try
+            {
+                using (var reader = new StreamReader(stream, new UTF8Encoding(false)))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                        if (callback != null) callback(line);
+                }
+            }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+        return thread;
+    }
+
+    private static string Key(string path, long length, long ticks)
+    {
+        using (var sha = SHA256.Create())
+        {
+            byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(path.ToLowerInvariant() + "|" + length + "|" + ticks));
+            var text = new StringBuilder();
+            foreach (byte value in hash) text.Append(value.ToString("x2"));
+            return text.ToString();
+        }
+    }
+
+    // Each Windows account gets its own cache folder so converted copies are never
+    // exposed to another signed-in user.
+    private static string UserDirectory(string sid)
+    {
+        string root;
+        lock (Sync)
+        {
+            if (cacheRoot == null)
+                cacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "SMB Share Manager", "media");
+            root = cacheRoot;
+        }
+        string directory = Path.Combine(root, sid);
+        if (Directory.Exists(directory)) return directory;
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        foreach (var wellKnown in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid })
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(wellKnown, null),
+                FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid), FileSystemRights.Modify,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        Directory.CreateDirectory(directory, security);
+        return directory;
+    }
+
+    private static void Cleanup(string directory)
+    {
+        lock (Sync)
+        {
+            if (DateTime.UtcNow - lastCleanup < TimeSpan.FromMinutes(30)) return;
+            lastCleanup = DateTime.UtcNow;
+        }
+        DateTime now = DateTime.UtcNow;
+        foreach (string file in Directory.GetFiles(directory))
+        {
+            try
+            {
+                string name = Path.GetFileName(file);
+                bool partial = name.Contains(".part.");
+                if (now - File.GetLastWriteTimeUtc(file) > TimeSpan.FromHours(partial ? 1 : 12)) File.Delete(file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+}
+
+// A process started in a fresh logon session cannot open the window station and
+// desktop inherited from this process unless its user SID appears in their DACLs.
+// Access is added for the lifetime of the media process and removed afterwards.
+internal static class DesktopAccess
+{
+    private const int SeWindowObject = 7;
+    private const uint DaclSecurityInformation = 0x00000004;
+    private const uint ReadControl = 0x00020000;
+    private const uint WriteDac = 0x00040000;
+    private const int WinstaAccessMask = 0x000F037F;
+    private const int DesktopAccessMask = 0x000F01FF;
+    private const int WindowStationFlag = 1;
+    private const int DesktopFlag = 2;
+    private static readonly object Sync = new object();
+    private static readonly Dictionary<string, int> Counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, int> Added = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetUserObjectInformation(IntPtr obj, int index, StringBuilder info, uint length, out uint needed);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenWindowStation(string name, bool inherit, uint access);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenDesktop(string name, uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")]
+    private static extern bool CloseWindowStation(IntPtr handle);
+    [DllImport("user32.dll")]
+    private static extern bool CloseDesktop(IntPtr handle);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint GetSecurityInfo(IntPtr handle, int objectType, uint securityInfo,
+        out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(IntPtr handle, int objectType, uint securityInfo,
+        IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertSecurityDescriptorToStringSecurityDescriptor(IntPtr descriptor, uint revision,
+        uint securityInfo, out IntPtr text, out uint length);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string text, uint revision,
+        out IntPtr descriptor, IntPtr size);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    public static bool Acquire(SecurityIdentifier sid)
+    {
+        lock (Sync)
+        {
+            string key = sid.Value;
+            int count;
+            if (Counts.TryGetValue(key, out count)) { Counts[key] = count + 1; return true; }
+            int flags = 0;
+            WithDesktopObjects(delegate(IntPtr winsta, IntPtr desktop)
+            {
+                try
+                {
+                    if (Modify(winsta, WinstaAccessMask, sid, true)) flags |= WindowStationFlag;
+                    if (Modify(desktop, DesktopAccessMask, sid, true)) flags |= DesktopFlag;
+                }
+                catch
+                {
+                    if ((flags & WindowStationFlag) != 0) Modify(winsta, WinstaAccessMask, sid, false);
+                    throw;
+                }
+            });
+            if (flags == 0) return false;
+            Added[key] = flags;
+            Counts[key] = 1;
+            return true;
+        }
+    }
+
+    public static void Release(string sidText)
+    {
+        lock (Sync)
+        {
+            int count;
+            if (!Counts.TryGetValue(sidText, out count)) return;
+            if (count > 1) { Counts[sidText] = count - 1; return; }
+            Counts.Remove(sidText);
+            int flags;
+            if (!Added.TryGetValue(sidText, out flags)) return;
+            Added.Remove(sidText);
+            var sid = new SecurityIdentifier(sidText);
+            try
+            {
+                WithDesktopObjects(delegate(IntPtr winsta, IntPtr desktop)
+                {
+                    if ((flags & WindowStationFlag) != 0) Modify(winsta, WinstaAccessMask, sid, false);
+                    if ((flags & DesktopFlag) != 0) Modify(desktop, DesktopAccessMask, sid, false);
+                });
+            }
+            catch (Exception) { }
+        }
+    }
+
+    private static void WithDesktopObjects(Action<IntPtr, IntPtr> action)
+    {
+        string winstaName = ObjectName(GetProcessWindowStation());
+        string desktopName = ObjectName(GetThreadDesktop(GetCurrentThreadId()));
+        IntPtr winsta = OpenWindowStation(winstaName, false, ReadControl | WriteDac);
+        if (winsta == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            IntPtr desktop = OpenDesktop(desktopName, 0, false, ReadControl | WriteDac);
+            if (desktop == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try { action(winsta, desktop); }
+            finally { CloseDesktop(desktop); }
+        }
+        finally { CloseWindowStation(winsta); }
+    }
+
+    private static string ObjectName(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero) throw new Win32Exception("The desktop is not available.");
+        var buffer = new StringBuilder(256);
+        uint needed;
+        if (!GetUserObjectInformation(handle, 2, buffer, (uint)(buffer.Capacity * 2), out needed))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return buffer.ToString();
+    }
+
+    private static bool Modify(IntPtr handle, int accessMask, SecurityIdentifier sid, bool add)
+    {
+        if (handle == IntPtr.Zero) throw new Win32Exception("The desktop is not available.");
+        IntPtr owner, group, dacl, sacl, descriptor;
+        uint result = GetSecurityInfo(handle, SeWindowObject, DaclSecurityInformation,
+            out owner, out group, out dacl, out sacl, out descriptor);
+        if (result != 0) throw new Win32Exception((int)result);
+        string sddl;
+        try
+        {
+            IntPtr text;
+            uint length;
+            if (!ConvertSecurityDescriptorToStringSecurityDescriptor(descriptor, 1, DaclSecurityInformation, out text, out length))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try { sddl = Marshal.PtrToStringUni(text); }
+            finally { LocalFree(text); }
+        }
+        finally { LocalFree(descriptor); }
+        var security = new RawSecurityDescriptor(sddl);
+        var acl = security.DiscretionaryAcl as RawAcl;
+        if (acl == null) throw new Win32Exception("The desktop security descriptor is invalid.");
+        bool changed = false;
+        if (add)
+        {
+            for (int i = 0; i < acl.Count; i++)
+            {
+                CommonAce existing = acl[i] as CommonAce;
+                if (existing != null && existing.AceQualifier == AceQualifier.AccessAllowed &&
+                    existing.AccessMask == accessMask && existing.SecurityIdentifier.Equals(sid))
+                    return false;
+            }
+            acl.InsertAce(acl.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed,
+                accessMask, sid, false, null));
+            changed = true;
+        }
+        else
+        {
+            for (int i = acl.Count - 1; i >= 0; i--)
+            {
+                CommonAce existing = acl[i] as CommonAce;
+                if (existing != null && existing.AceQualifier == AceQualifier.AccessAllowed &&
+                    existing.AccessMask == accessMask && existing.SecurityIdentifier.Equals(sid))
+                {
+                    acl.RemoveAce(i);
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) return false;
+        var updated = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent, null, null, null, acl);
+        string updatedSddl = updated.GetSddlForm(AccessControlSections.Access);
+        IntPtr updatedDescriptor;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor(updatedSddl, 1, out updatedDescriptor, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            bool present, defaulted;
+            IntPtr updatedDacl;
+            if (!GetSecurityDescriptorDacl(updatedDescriptor, out present, out updatedDacl, out defaulted) || !present)
+                throw new Win32Exception("The desktop security descriptor is invalid.");
+            result = SetSecurityInfo(handle, SeWindowObject, DaclSecurityInformation,
+                IntPtr.Zero, IntPtr.Zero, updatedDacl, IntPtr.Zero);
+            if (result != 0) throw new Win32Exception((int)result);
+        }
+        finally { LocalFree(updatedDescriptor); }
+        return true;
+    }
+}
+
 public static class WindowsSignIn
 {
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -82,6 +760,18 @@ public static class WindowsSignIn
     private static extern bool CloseHandle(IntPtr handle);
 
     public static WindowsIdentity Authenticate(string account, string password)
+    {
+        return SignIn(account, password, 3);
+    }
+
+    // A network logon token can impersonate the user for file access but cannot
+    // start a process; FFmpeg needs a real logon token for the same credentials.
+    public static WindowsIdentity AuthenticateInteractive(string account, string password)
+    {
+        return SignIn(account, password, 2);
+    }
+
+    private static WindowsIdentity SignIn(string account, string password, int logonType)
     {
         if (String.IsNullOrWhiteSpace(account) || String.IsNullOrEmpty(password))
             throw new UnauthorizedAccessException("Enter a Windows username and password.");
@@ -96,7 +786,7 @@ public static class WindowsSignIn
         }
         else if (name.IndexOf('@') >= 0) domain = null;
         IntPtr token;
-        if (!LogonUser(name, domain, password, 3, 0, out token))
+        if (!LogonUser(name, domain, password, logonType, 0, out token))
             throw new UnauthorizedAccessException("Windows could not sign in with that account and password.");
         try { return new WindowsIdentity(token); }
         finally { CloseHandle(token); }
@@ -114,6 +804,8 @@ public sealed class WebFolderServer : IDisposable
     private readonly Dictionary<string, byte[]> assets = new Dictionary<string, byte[]>();
     private readonly string csrf;
     private const long MaxUpload = 1024L * 1024 * 1024;
+    [ThreadStatic] private static string requestAccount;
+    [ThreadStatic] private static string requestPassword;
 
     public WebFolderServer()
     {
@@ -126,6 +818,7 @@ public sealed class WebFolderServer : IDisposable
     {
         foreach (string name in new[] { "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs" })
             assets[name] = File.ReadAllBytes(Path.Combine(directory, name));
+        MediaTools.SetAppDirectory(directory);
     }
 
     public void SetRedirect(IPAddress address, int port)
@@ -360,6 +1053,8 @@ public sealed class WebFolderServer : IDisposable
             int separator = credentials.IndexOf(':');
             if (separator <= 0) throw new UnauthorizedAccessException();
             identity = WindowsSignIn.Authenticate(credentials.Substring(0, separator), credentials.Substring(separator + 1));
+            requestAccount = credentials.Substring(0, separator);
+            requestPassword = credentials.Substring(separator + 1);
         }
         catch (UnauthorizedAccessException)
         {
@@ -368,9 +1063,17 @@ public sealed class WebFolderServer : IDisposable
             context.Response.Close();
             return;
         }
-        using (identity)
-        using (identity.Impersonate())
-            ServeAuthenticated(context);
+        try
+        {
+            using (identity)
+            using (identity.Impersonate())
+                ServeAuthenticated(context);
+        }
+        finally
+        {
+            requestAccount = null;
+            requestPassword = null;
+        }
     }
 
     private static string ShareUrl(BrowserGrant grant)
@@ -412,7 +1115,7 @@ public sealed class WebFolderServer : IDisposable
         response.Headers["Referrer-Policy"] = "no-referrer";
         response.Headers["X-Content-Type-Options"] = "nosniff";
         response.Headers["X-Frame-Options"] = "DENY";
-        response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src blob:; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+        response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src blob:; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         try
         {
             string method = context.Request.HttpMethod;
@@ -489,6 +1192,10 @@ public sealed class WebFolderServer : IDisposable
                 Json(context, 200, new { name = parts.Count == 0 ? grant.Name : parts[parts.Count - 1],
                     path = url, parent = parent, share = grant.Name, canWrite = SharePermissions.Allows(grant, true),
                     csrf = csrf, entries = entries, user = WindowsIdentity.GetCurrent().Name, truncated = truncated });
+            }
+            else if (context.Request.QueryString["media"] != null)
+            {
+                ServeMedia(context, path);
             }
             else
             {
@@ -602,6 +1309,135 @@ public sealed class WebFolderServer : IDisposable
         Json(context, 200, new { ok = true });
     }
 
+    private static readonly Dictionary<string, string> VideoTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        { ".mp4", "video/mp4" }, { ".m4v", "video/mp4" }, { ".webm", "video/webm" },
+        { ".ogv", "video/ogg" }, { ".ogg", "video/ogg" }, { ".mov", "video/quicktime" }
+    };
+
+    private void ServeMedia(HttpListenerContext context, string path)
+    {
+        string mode = context.Request.QueryString["media"];
+        if (mode == "status")
+        {
+            string tool = MediaTools.FFmpegPath();
+            if (tool == null)
+            {
+                Json(context, 200, new { state = "error", percent = 0,
+                    message = "Video conversion is not available on this PC. Download this file to play it locally." });
+                return;
+            }
+            // Confirm this account can read the file before FFmpeg is launched.
+            using (var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                VerifyOpenedPath(probe.SafeFileHandle, path);
+            MediaJob job;
+            try
+            {
+                string account = requestAccount;
+                string password = requestPassword;
+                if (account == null || password == null) throw new UnauthorizedAccessException();
+                job = MediaTools.Start(path, WindowsIdentity.GetCurrent().User.Value, tool,
+                    delegate { return WindowsSignIn.AuthenticateInteractive(account, password); });
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Json(context, 200, new { state = "error", percent = 0,
+                    message = "Video conversion is not available for this account. Download this file to play it locally." });
+                return;
+            }
+            Json(context, 200, new { state = job.State, percent = job.Percent, message = job.Message });
+            return;
+        }
+        if (mode == "converted")
+        {
+            // Cached content must obey the source file's current NTFS permissions.
+            using (var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                VerifyOpenedPath(probe.SafeFileHandle, path);
+            string output = MediaTools.OutputFor(path, WindowsIdentity.GetCurrent().User.Value);
+            if (output == null)
+            {
+                Reply(context, 409, "Video not ready", "Wait for the video to finish preparing.");
+                return;
+            }
+            string prepared;
+            if (!VideoTypes.TryGetValue(Path.GetExtension(output), out prepared)) prepared = "application/octet-stream";
+            SendMedia(context, output, prepared);
+            return;
+        }
+        string original;
+        if (!VideoTypes.TryGetValue(Path.GetExtension(path), out original)) original = "application/octet-stream";
+        SendMedia(context, path, original);
+    }
+
+    // Serve a file with byte-range support so video seeking works.
+    private static void SendMedia(HttpListenerContext context, string path, string type)
+    {
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            VerifyOpenedPath(file.SafeFileHandle, path);
+            long length = file.Length;
+            var response = context.Response;
+            response.Headers["Accept-Ranges"] = "bytes";
+            response.ContentType = type;
+            response.Headers["Content-Disposition"] = "inline; filename=\"video\"; filename*=UTF-8''" +
+                Uri.EscapeDataString(Path.GetFileName(path));
+            long start = 0, end = length - 1;
+            bool partial = false;
+            string range = context.Request.Headers["Range"];
+            if (!String.IsNullOrEmpty(range) && range.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+            {
+                string spec = range.Substring(6).Split(',')[0].Trim();
+                int dash = spec.IndexOf('-');
+                if (dash < 0) { RangeError(context, length); return; }
+                string first = spec.Substring(0, dash).Trim();
+                string last = spec.Substring(dash + 1).Trim();
+                if (first.Length == 0)
+                {
+                    long suffix;
+                    if (!Int64.TryParse(last, out suffix) || suffix <= 0) { RangeError(context, length); return; }
+                    start = Math.Max(0, length - suffix);
+                }
+                else
+                {
+                    if (!Int64.TryParse(first, out start) || start < 0 || start >= length) { RangeError(context, length); return; }
+                    if (last.Length > 0)
+                    {
+                        if (!Int64.TryParse(last, out end)) { RangeError(context, length); return; }
+                        if (end > length - 1) end = length - 1;
+                    }
+                }
+                if (end < start) { RangeError(context, length); return; }
+                partial = true;
+            }
+            long count = end - start + 1;
+            if (partial)
+            {
+                response.StatusCode = 206;
+                response.Headers["Content-Range"] = "bytes " + start + "-" + end + "/" + length;
+            }
+            else response.StatusCode = 200;
+            response.ContentLength64 = count;
+            if (context.Request.HttpMethod == "HEAD") return;
+            file.Seek(start, SeekOrigin.Begin);
+            var buffer = new byte[65536];
+            long remaining = count;
+            while (remaining > 0)
+            {
+                int read = file.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                if (read <= 0) break;
+                response.OutputStream.Write(buffer, 0, read);
+                remaining -= read;
+            }
+        }
+    }
+
+    private static void RangeError(HttpListenerContext context, long length)
+    {
+        context.Response.StatusCode = 416;
+        context.Response.Headers["Content-Range"] = "bytes */" + length;
+        context.Response.ContentLength64 = 0;
+    }
+
     private static void Reply(HttpListenerContext context, int code, string title, string message)
     {
         Json(context, code, new { error = title + ". " + message });
@@ -629,5 +1465,5 @@ public sealed class WebFolderServer : IDisposable
         if (context.Request.HttpMethod != "HEAD") context.Response.OutputStream.Write(data, 0, data.Length);
     }
 
-    public void Dispose() { listener.Close(); }
+    public void Dispose() { MediaTools.Stop(); listener.Close(); }
 }

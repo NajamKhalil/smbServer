@@ -7,6 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from media_fixtures import TINY_MP4, TINY_WEBM
+
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 18765
 CSP = re.search(r'Headers\["Content-Security-Policy"\] = "([^"]+)"',
@@ -36,7 +38,13 @@ files = {
     "/Project%20files/Cover%20image.png": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII="),
     "/Project%20files/Project%20brief.pdf": sample_pdf(),
     "/Project%20files/Meeting%20notes.txt": "Meeting notes\nUnicode: café ✓\n<script>alert('must stay text')</script>".encode(),
+    "/Project%20files/Clip.mp4": TINY_MP4,
+    "/Project%20files/Old%20recording.avi": b"conversion source placeholder",
 }
+
+# Number of status polls served per path; conversion is simulated without FFmpeg.
+media_polls = {}
+media_lock = threading.Lock()
 
 
 def entry(name, folder=False, size=0):
@@ -48,7 +56,8 @@ folders = {
     "/": [entry("Project files", True), entry("Family photos", True)],
     "/Project%20files/": [entry("Design assets", True), entry("Documents", True),
                         entry("Project brief.pdf", size=1240050), entry("Budget.xlsx", size=36100),
-                        entry("Meeting notes.txt", size=3412), entry("Cover image.png", size=2541000)],
+                        entry("Meeting notes.txt", size=3412), entry("Cover image.png", size=2541000),
+                        entry("Clip.mp4", size=len(TINY_MP4)), entry("Old recording.avi", size=31)],
     "/Project%20files/Design%20assets/": [],
     "/Project%20files/Documents/": [],
     "/Family%20photos/": [entry("Vacation.jpg", size=8300200)],
@@ -71,6 +80,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def media_reply(self, body, mime):
+        start, end = 0, len(body) - 1
+        partial = False
+        header = self.headers.get("Range")
+        if header and header.startswith("bytes="):
+            first, _, last = header[6:].split(",")[0].strip().partition("-")
+            if first:
+                start = int(first)
+                if last:
+                    end = min(int(last), len(body) - 1)
+            elif last:
+                start = max(0, len(body) - int(last))
+            if start > end or start >= len(body):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{len(body)}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            partial = True
+        chunk = body[start:end + 1]
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+        self.send_header("Content-Length", str(len(chunk)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(chunk)
+
     def do_GET(self):
         request = urlsplit(self.path)
         args = parse_qs(request.query)
@@ -85,6 +126,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {})
             self.reply(200, (ROOT / name).read_bytes(),
                        "text/css" if name.endswith(".css") else "text/javascript")
+        elif request.path in files and "media" in args:
+            media = args["media"][0]
+            convertible = request.path.endswith(".avi")
+            if media == "status":
+                if not convertible:
+                    self.reply(200, {"state": "error", "percent": 0, "message": "Playable directly."})
+                else:
+                    with media_lock:
+                        media_polls[request.path] = media_polls.get(request.path, 0) + 1
+                        polls = media_polls[request.path]
+                    state = {"state": "working", "percent": 40, "message": ""} if polls == 1 else {"state": "ready", "percent": 100, "message": ""}
+                    self.reply(200, state)
+            elif media == "converted":
+                if convertible:
+                    self.media_reply(TINY_WEBM, "video/webm")
+                else:
+                    self.reply(409, {"error": "Not ready."})
+            else:
+                body = files[request.path]
+                self.media_reply(body, "video/mp4" if request.path.endswith(".mp4") else "application/octet-stream")
         elif request.path in files:
             self.reply(200, files[request.path], "application/octet-stream")
         elif request.path not in folders:

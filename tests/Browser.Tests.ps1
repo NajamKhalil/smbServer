@@ -26,6 +26,23 @@ public static class TestCertificatePin {
 }
 '@
 function Assert($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+function MediaRequest([string]$Path, [string]$Range = $null, [string]$Method = 'GET') {
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromSeconds(60)
+    try {
+        $message = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($Method), "https://localhost:$port$Path")
+        $token = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${account}:$testPassword"))
+        $message.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Basic', $token)
+        if ($Range) { $null = $message.Headers.TryAddWithoutValidation('Range', $Range) }
+        $response = $client.SendAsync($message).GetAwaiter().GetResult()
+        $headers = @{}
+        foreach ($header in $response.Headers) { $headers[$header.Key] = ($header.Value -join ', ') }
+        foreach ($header in $response.Content.Headers) { $headers[$header.Key] = ($header.Value -join ', ') }
+        $body = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        return @{ Status = [int]$response.StatusCode; Body = $body; Headers = $headers }
+    } finally { $client.Dispose() }
+}
 function Request([string]$Path, [string]$Method = 'GET', [bool]$Authenticated = $true) {
     $request = [Net.HttpWebRequest]::Create("https://localhost:$port$Path")
     $request.Method = $Method
@@ -157,6 +174,75 @@ try {
     Assert ((Request ($shareUrl + 'folder/')).Status -eq 200) 'Nested folder listing failed.'
     Assert ((Request ($shareUrl + 'missing.txt?preview=1')).Status -eq 404) 'Missing preview must return 404.'
     Assert ((Request ($shareUrl + 'folder%2fnested.txt?preview=1')).Status -eq 403) 'Encoded separator was accepted.'
+    [IO.File]::WriteAllBytes((Join-Path $shared 'clip.mp4'), [byte[]](1..64))
+    $fullMedia = MediaRequest ($shareUrl + 'clip.mp4?media=1')
+    Assert ($fullMedia.Status -eq 200 -and $fullMedia.Body.Length -eq 64 -and $fullMedia.Headers['Accept-Ranges'] -eq 'bytes') 'Media full response failed.'
+    Assert ($fullMedia.Headers['Content-Type'] -eq 'video/mp4') 'Media content type wrong.'
+    Assert ((Request ($shareUrl + 'clip.mp4?media=1') 'GET' $false).Status -eq 401) 'Anonymous media request allowed.'
+    $partMedia = MediaRequest ($shareUrl + 'clip.mp4?media=1') 'bytes=10-19'
+    Assert ($partMedia.Status -eq 206 -and $partMedia.Body.Length -eq 10 -and $partMedia.Headers['Content-Range'] -eq 'bytes 10-19/64') 'Media range response failed.'
+    Assert ($partMedia.Body[0] -eq 11) 'Media range bytes wrong.'
+    $suffixMedia = MediaRequest ($shareUrl + 'clip.mp4?media=1') 'bytes=-4'
+    Assert ($suffixMedia.Status -eq 206 -and $suffixMedia.Body[0] -eq 61) 'Media suffix range wrong.'
+    Assert ((MediaRequest ($shareUrl + 'clip.mp4?media=1') 'bytes=100-').Status -eq 416) 'Invalid range must return 416.'
+    $headMedia = MediaRequest ($shareUrl + 'clip.mp4?media=1') $null 'HEAD'
+    Assert ($headMedia.Status -eq 200 -and $headMedia.Body.Length -eq 0) 'Media HEAD failed.'
+    Assert ((MediaRequest ($shareUrl + 'clip.mp4?media=converted')).Status -eq 409) 'Unprepared conversion must return 409.'
+    $ffmpeg = Join-Path (Split-Path $PSScriptRoot -Parent) 'dist\ffmpeg\bin\ffmpeg.exe'
+    if (Test-Path -LiteralPath $ffmpeg) {
+        & $ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc=size=64x48:rate=10:duration=1' `
+            -f lavfi -i 'sine=frequency=440:duration=1' -c:v libopenh264 -b:v 40k -pix_fmt yuv420p `
+            -c:a aac -b:a 16k -shortest (Join-Path $shared 'remux.mkv')
+        & $ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc=size=64x48:rate=10:duration=1' `
+            -f lavfi -i 'sine=frequency=440:duration=1' -c:v mpeg4 -q:v 8 -c:a libmp3lame -b:a 32k `
+            -shortest (Join-Path $shared 'legacy.avi')
+        Assert ($LASTEXITCODE -eq 0) 'FFmpeg fixture generation failed.'
+        $hiddenVideo = Join-Path $shared 'hidden.mkv'
+        Copy-Item -LiteralPath (Join-Path $shared 'remux.mkv') -Destination $hiddenVideo
+        $acl = Get-Acl -LiteralPath $hiddenVideo
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($user.SID, 'Read', 'Deny')))
+        Set-Acl -LiteralPath $hiddenVideo -AclObject $acl
+        Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=status')).Status -eq 403) 'Media jobs bypassed NTFS permissions.'
+        foreach ($case in @(@('remux.mkv', 'video/mp4'), @('legacy.avi', 'video/webm'))) {
+            $name = $case[0]
+            $expectedType = $case[1]
+            $mediaState = $null
+            for ($attempt = 0; $attempt -lt 120; $attempt++) {
+                $status = Request ($shareUrl + "$name`?media=status")
+                Assert ($status.Status -eq 200) "Media status request failed for $name."
+                $mediaState = $status.Body | ConvertFrom-Json
+                if ($mediaState.state -ne 'working') { break }
+                Start-Sleep -Milliseconds 500
+            }
+            Assert ($mediaState.state -eq 'ready') "Video conversion failed for ${name}: $($mediaState.message)"
+            $converted = MediaRequest ($shareUrl + "$name`?media=converted")
+            Assert ($converted.Status -eq 200 -and $converted.Headers['Content-Type'] -eq $expectedType) "Converted type wrong for $name."
+            Assert ($converted.Body.Length -gt 100) "Converted video empty for $name."
+            if ($name -eq 'legacy.avi') {
+                Assert ($converted.Body[0] -eq 0x1A -and $converted.Body[1] -eq 0x45 -and $converted.Body[2] -eq 0xDF -and $converted.Body[3] -eq 0xA3) 'WebM signature missing.'
+            } else {
+                Assert ([Text.Encoding]::ASCII.GetString($converted.Body, 4, 4) -eq 'ftyp') 'MP4 signature missing.'
+                # FFmpeg must run with the signed-in user's token, not SYSTEM's.
+                $cache = Join-Path $env:ProgramData "SMB Share Manager\media\$($user.SID.Value)"
+                $produced = Get-ChildItem -LiteralPath $cache -Filter '*.mp4' | Select-Object -First 1
+                Assert ($produced) 'Converted video missing from user cache.'
+                $owner = (Get-Acl -LiteralPath $produced.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                Assert ($owner -eq $user.SID.Value) "Video conversion did not run as the signed-in user (owner $owner)."
+            }
+            Assert ((MediaRequest ($shareUrl + "$name`?media=converted") 'bytes=0-9').Status -eq 206) 'Converted video range failed.'
+            $source = Join-Path $shared $name
+            $originalAcl = Get-Acl -LiteralPath $source
+            $deniedAcl = Get-Acl -LiteralPath $source
+            $deniedAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($user.SID, 'ReadData', 'Deny')))
+            try {
+                Set-Acl -LiteralPath $source -AclObject $deniedAcl
+                Assert ((MediaRequest ($shareUrl + "$name`?media=converted")).Status -eq 403) 'Cached video bypassed revoked source read access.'
+            } finally { Set-Acl -LiteralPath $source -AclObject $originalAcl }
+        }
+    } else {
+        $status = Request ($shareUrl + 'clip.mp4?media=status')
+        Assert (($status.Body | ConvertFrom-Json).state -eq 'error') 'Missing FFmpeg must report an error.'
+    }
     Assert ((Request $shareUrl 'POST').Status -eq 403) 'Unprotected write method was accepted.'
     $head = Request ($shareUrl + 'hello%20%26%20world.txt?preview=1') 'HEAD'
     Assert ($head.Status -eq 200 -and $head.Body.Length -eq 0) 'HEAD must not send a body.'
@@ -174,7 +260,7 @@ try {
     $server.Update([BrowserGrant[]]@())
     Assert ((Request ($shareUrl + 'hello%20%26%20world.txt?preview=1')).Status -eq 404) 'Disabled share preview still works.'
     Assert (@(((Request '/?list=1').Body | ConvertFrom-Json).entries).Count -eq 0) 'Disabled share still listed.'
-    Write-Output 'PASS: HTTPS previews/downloads, PDF assets, preview limits, sign-in, SMB/NTFS deny enforcement, path checks, and revocation.'
+    Write-Output 'PASS: HTTPS previews/downloads, video ranges and conversion, PDF assets, preview limits, sign-in, SMB/NTFS deny enforcement, path checks, and revocation.'
 } finally {
     if ($server) { $server.Dispose() }
     if ($testDrive) { Remove-PSDrive -Name $testDrive.Name -Force }
@@ -185,7 +271,11 @@ try {
         $null = & "$env:SystemRoot\System32\netsh.exe" http delete sslcert "ipport=0.0.0.0:$port" 2>&1
         Remove-Item -LiteralPath $certificate.PSPath -DeleteKey -Force
     }
-    if ($user) { Remove-LocalUser -SID $user.SID }
+    if ($user) {
+        $cache = Join-Path $env:ProgramData "SMB Share Manager\media\$($user.SID.Value)"
+        if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force }
+        Remove-LocalUser -SID $user.SID
+    }
     # Remove the junction itself before recursive test cleanup.
     if (Test-Path -LiteralPath (Join-Path $shared 'junction')) {
         [IO.Directory]::Delete((Join-Path $shared 'junction'))

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$version = '1.5.2'
+$version = '1.6.0'
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
@@ -17,8 +17,38 @@ $arguments = @(
     ('/win32manifest:' + (Join-Path $PSScriptRoot 'installer\app.manifest')),
     ('/out:' + $exe)
 )
-foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')) {
-    $path = Join-Path $PSScriptRoot $file
+# Video conversion uses a bundled FFmpeg build so users install nothing extra.
+# The download is pinned and verified; the binary stays out of the repository.
+$ffmpegUrl = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/ffmpeg-n8.1.4-43-gfc652537fd-win64-lgpl-8.1.zip'
+$ffmpegSha256 = 'b98f12e741dfbf29efaa58d9501a1be39bb695d64000d52c7831ed79de238005'
+$ffmpegDir = Join-Path $output 'ffmpeg'
+$ffmpeg = Join-Path $ffmpegDir 'bin\ffmpeg.exe'
+$ffmpegLicense = Join-Path $ffmpegDir 'FFMPEG-LICENSE.txt'
+if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $ffmpegLicense)) {
+    $null = New-Item -ItemType Directory -Path $ffmpegDir -Force
+    $zip = Join-Path $ffmpegDir 'ffmpeg-lgpl.zip'
+    if (-not (Test-Path -LiteralPath $zip) -or
+        (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ffmpegSha256) {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri $ffmpegUrl -OutFile $zip -UseBasicParsing
+    }
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne $ffmpegSha256) { throw "FFmpeg download checksum mismatch: $hash" }
+    $extract = Join-Path $ffmpegDir 'extract'
+    if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
+    Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+    $binary = Get-ChildItem -LiteralPath $extract -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+    if (-not $binary) { throw 'FFmpeg archive did not contain ffmpeg.exe.' }
+    $null = New-Item -ItemType Directory -Path (Split-Path $ffmpeg) -Force
+    Copy-Item -LiteralPath $binary.FullName -Destination $ffmpeg -Force
+    $license = Get-ChildItem -LiteralPath $extract -Recurse -Filter LICENSE.txt | Select-Object -First 1
+    if (-not $license) { throw 'FFmpeg archive did not contain its license file.' }
+    Copy-Item -LiteralPath $license.FullName -Destination $ffmpegLicense -Force
+    Remove-Item -LiteralPath $extract -Recurse -Force
+}
+$sources = @{ 'ffmpeg.exe' = $ffmpeg; 'FFMPEG-LICENSE.txt' = $ffmpegLicense }
+foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
+    $path = if ($sources.ContainsKey($file)) { $sources[$file] } else { Join-Path $PSScriptRoot $file }
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing payload: $path" }
     $arguments += "/resource:$path,Payload.$file"
 }

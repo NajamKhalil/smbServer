@@ -17,6 +17,10 @@
     <button id="upload" class="new-button" disabled><span data-icon="upload"></span> Upload files</button>
     <input id="file-input" type="file" multiple hidden>
     <nav><button id="home" class="nav-item active"><span data-icon="folder"></span> Shared folders</button><button id="refresh" class="nav-item"><span data-icon="refresh"></span> Refresh</button></nav>
+    <section class="favourites" aria-labelledby="favourites-title">
+      <h2 id="favourites-title">Favourites</h2>
+      <div id="favourites-list"></div>
+    </section>
     <div class="sidebar-note"><span data-icon="shield"></span><strong>Your files. Your network.</strong><p>Stored on your PC.<br>Protected by your Windows account.</p><span id="user"></span></div>
   </aside>
   <main id="drop-zone">
@@ -29,6 +33,7 @@
           <button id="download" disabled><span data-icon="download"></span><span>Download</span></button>
           <button id="rename" disabled><span data-icon="edit"></span><span>Rename</span></button>
           <button id="delete" disabled><span data-icon="trash"></span><span>Delete</span></button>
+          <button id="favourite" disabled><span data-icon="star"></span><span id="favourite-label">Favourite folder</span></button>
         </div>
         <div class="view-controls">
           <select id="sort" aria-label="Sort files"><option value="name">Name A–Z</option><option value="modified">Recently modified</option><option value="size">Largest first</option></select>

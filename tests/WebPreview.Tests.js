@@ -3,6 +3,32 @@
 (async () => {
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   assert(location.hostname === '127.0.0.1' && location.port === '18765', 'Use the loopback fixture.');
+  const favouritesKey = 'lan-drive-favourites:' + data.user.toLowerCase();
+  const previousFavourites = localStorage.getItem(favouritesKey);
+  try {
+    localStorage.removeItem(favouritesKey); loadFavourites(data.user);
+    selected = null; controls();
+    $('favourite').click();
+    assert(favourites.length === 1 && favourites[0].url === data.path, 'Current folder not favourited.');
+    loadFavourites(data.user);
+    assert(favourites.length === 1 && document.querySelector('.favourite-open').textContent === data.name, 'Favourite did not persist.');
+    loadFavourites('DEMO\\other');
+    assert(favourites.length === 0, 'Favourites leaked between account keys.');
+    loadFavourites(data.user);
+    document.querySelector('.favourite-remove').click();
+    assert(favourites.length === 0 && JSON.parse(localStorage.getItem(favouritesKey)).length === 0, 'Favourite removal did not persist.');
+    await load('/');
+    selected = data.entries.find(item => item.directory); controls();
+    $('favourite').click();
+    assert(favourites[0].url === selected.url, 'Selected folder not favourited.');
+    document.querySelector('.favourite-open').click();
+    while (loading) await new Promise(resolve => setTimeout(resolve, 10));
+    assert(data.path === '/Project%20files/', 'Favourite navigation failed.');
+  } finally {
+    if (previousFavourites === null) localStorage.removeItem(favouritesKey);
+    else localStorage.setItem(favouritesKey, previousFavourites);
+    await load('/Project%20files/');
+  }
   if ($('preview').open) $('preview').close();
   await new Promise(resolve => requestAnimationFrame(resolve));
   assert(getComputedStyle($('preview')).display === 'none', 'Closed preview covers the app.');
@@ -21,6 +47,24 @@
   assert(document.querySelector('#preview-content canvas')?.width > 0, 'PDF was not rendered.');
   pdfPage = 2; await renderPdfPage();
   assert($('pdf-page').textContent === '2 / 2' && $('pdf-next').disabled, 'PDF pagination failed.');
+  const ready = video => new Promise((resolve, reject) => {
+    if (video.readyState >= 1) return resolve();
+    video.addEventListener('loadedmetadata', resolve, {once:true});
+    video.addEventListener('error', () => reject(new Error('Video failed: ' + (video.error?.message || video.error?.code))), {once:true});
+  });
+  previewIndex = previewItems.findIndex(item => item.name === 'Clip.mp4');
+  await showPreview();
+  const direct = document.querySelector('#preview-content video');
+  assert(direct && direct.getAttribute('src') === previewItems[previewIndex].url + '?media=1', 'Native video did not load directly.');
+  await ready(direct);
+  assert(direct.videoWidth === 64 && direct.duration > 0.5, 'Native video metadata missing.');
+  previewIndex = previewItems.findIndex(item => item.name === 'Old recording.avi');
+  await showPreview();
+  const converted = document.querySelector('#preview-content video');
+  assert(converted && converted.getAttribute('src') === previewItems[previewIndex].url + '?media=converted', 'Converted video source not used.');
+  assert($('preview-status').hidden && !$('preview-content').hidden, 'Converted video not shown.');
+  await ready(converted);
+  assert(converted.videoWidth === 64 && converted.duration > 0.5, 'Converted video metadata missing.');
   const originalClick = HTMLAnchorElement.prototype.click;
   let downloaded;
   try {
@@ -30,22 +74,24 @@
     assert(downloaded === selected.url && !downloaded.includes('preview='), 'Download routed to preview.');
   } finally { HTMLAnchorElement.prototype.click = originalClick; }
   // A rapid file switch must not let the old async task overwrite the current one.
-  previewIndex = 0; const first = showPreview();
-  previewIndex = 1; const second = showPreview();
+  const txtIndex = previewItems.findIndex(item => item.name === 'Meeting notes.txt');
+  previewIndex = previewItems.findIndex(item => item.name === 'Cover image.png');
+  const first = showPreview();
+  previewIndex = txtIndex; const second = showPreview();
   await Promise.all([first, second]);
   assert(!!document.querySelector('#preview-content pre'), 'Stale preview replaced TXT.');
-  const original = previewItems[1];
+  const original = previewItems[txtIndex];
   try {
-    previewItems[1] = {...original, url:'/missing.txt'};
+    previewItems[txtIndex] = {...original, url:'/missing.txt'};
     await showPreview();
     assert(!$('preview-status').hidden && $('preview-content').hidden, 'Missing file error not shown.');
-    previewItems[1] = {...original, size:3 * 1024 ** 2};
+    previewItems[txtIndex] = {...original, size:3 * 1024 ** 2};
     await showPreview();
     assert($('preview-status').textContent.includes('too large'), 'Preview size limit missing.');
-  } finally { previewItems[1] = original; }
+  } finally { previewItems[txtIndex] = original; }
   $('preview').close();
   await new Promise(resolve => requestAnimationFrame(resolve));
   assert(!previewUrl && !pdfDocument && !$('preview-content').childElementCount, 'Preview resources leaked after close.');
   assert(getComputedStyle($('preview')).display === 'none', 'Closed preview remains visible.');
-  return 'PASS: image decoding/zoom, inert Unicode TXT, PDF rendering/pages, independent downloads, rapid switching, errors, size limits, cleanup.';
+  return 'PASS: favourites persistence/account separation/navigation/removal, image decoding/zoom, inert Unicode TXT, PDF rendering/pages, direct and converted video playback, independent downloads, rapid switching, errors, size limits, cleanup.';
 })();

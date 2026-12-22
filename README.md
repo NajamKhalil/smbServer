@@ -17,7 +17,7 @@ having to configure each share through Windows administration tools.
 - **Username and password controls:** create a local sharing account or verify an existing account.
 - **Encrypted SMB:** new shares require SMB 3 encryption.
 - **HTTPS browser access:** sign in with the same SMB Windows account to browse and download.
-- **In-app previews:** images, PDF pages, and TXT files in a full-screen web viewer.
+- **In-app previews:** images, PDF pages, TXT files, and videos (with automatic conversion for unsupported formats) in a full-screen web viewer.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
@@ -43,10 +43,41 @@ PDF rendering uses bundled Mozilla PDF.js **6.5.438** (Apache-2.0;
 versioned `pdfjs-dist` npm package. Advanced PDFs requiring external CMaps or
 specialized image codecs may need a local PDF reader.
 
+## Favourite folders
+
+Select a folder (or open it), then choose **Favourite folder** in the toolbar.
+Open saved folders from the **Favourites** sidebar; use **×** to remove a shortcut.
+Favourites are stored in this browser separately for each Windows account.
+Renamed or deleted folders need their shortcuts updated; normal share and folder
+permissions still apply when opening a favourite.
+## Web videos
+
+Double-click a video to play it in the viewer. MP4, M4V, WebM, OGV, OGG, and MOV
+files stream directly with seeking (HTTP byte ranges). Other formats — MKV, AVI,
+WMV, FLV, MPEG/TS, 3GP, and similar — are prepared on the server the first time
+they are opened, then cached per Windows account:
+
+- H.264/AAC (or MP3) video is remuxed losslessly into an MP4 container.
+- Everything else is converted to WebM (VP9/Opus) while showing progress.
+
+Conversion runs as the signed-in Windows user, so the same SMB share and NTFS
+permissions apply; files the account cannot read are never processed. Converted
+copies stay under `%ProgramData%\SMB Share Manager\media\<account SID>` with
+permission limited to that account, administrators, and SYSTEM. Copies older than
+12 hours are eligible for cleanup when conversions run. Playback starts after
+conversion finishes; a stuck or unsupported file falls back to the Download button.
+
+Video conversion uses FFmpeg, bundled in the setup EXE (LGPL build; see
+`FFMPEG-LICENSE.txt`). Source runs look for `ffmpeg.exe` next to the scripts or
+in `dist\ffmpeg\bin\`, then on `PATH`. No separate FFmpeg install, CDN, or
+browser extension is needed; the browser must support HTML5 video (VP9 playback
+is available in current Chrome, Edge, and Firefox).
+
 For UI regression checks, run `python tests/WebPreview.py`, open its loopback
 Project files folder, then run `tests/WebPreview.Tests.js` in the browser console.
-`tests/Browser.Tests.ps1` checks authenticated preview requests and permission
-denials using an isolated temporary share (requires administrator approval).
+`tests/Browser.Tests.ps1` checks authenticated preview and video requests,
+conversion, range handling, and permission denials using an isolated temporary
+share (requires administrator approval).
 
 ## Requirements
 
@@ -252,14 +283,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.5.2.exe
+dist/SMB-Share-Manager-Setup-1.6.0.exe
 dist/SHA256SUMS.txt
 ```
 
 The build uses the C# compiler included with Windows .NET Framework. The EXE
-embeds the app, setup script, launcher, and README. It requests administrator
-access, extracts its payload into a restricted temporary folder, runs setup,
-and cleans up. No build-time package downloads are required.
+embeds the app, setup script, launcher, README, and FFmpeg. On the first build it
+downloads the pinned LGPL FFmpeg archive into the git-ignored `dist/ffmpeg/`
+folder, verifies its SHA-256, and extracts `ffmpeg.exe`; the binary is not stored
+in the repository. The EXE requests administrator access, extracts its payload
+into a restricted temporary folder, runs setup, and cleans up.
 
 ### Checks
 
@@ -290,7 +323,7 @@ These checks do not replace installation, reboot, and cross-device testing on Wi
 | `SmbShareManager.ps1` | Desktop interface, tray, and share management |
 | `Setup.ps1` | Installation, startup registration, and uninstall |
 | `BrowserAccess.ps1` | Browser controls, persistent links, and LAN firewall configuration |
-| `BrowserServer.cs` | HTTPS server, Windows sign-in, and impersonated file access |
+| `BrowserServer.cs` | HTTPS server, Windows sign-in, impersonated file access, previews, and video conversion |
 | `BrowserTls.ps1` | Local HTTPS certificate creation, binding, and public export |
 | `SharingAccount.ps1` | Username/password controls and Windows account provisioning |
 | `installer/` | C# installer launcher and administrator manifest |

@@ -13,7 +13,8 @@ const paths = {
   grid: 'M3 3h7v7H3V3Zm11 0h7v7h-7V3ZM3 14h7v7H3v-7Zm11 0h7v7h-7v-7Z',
   list: 'M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12',
   shield: 'm12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6l8-4Zm-4 9 3 3 5-6',
-  open: 'm9 5 7 7-7 7'
+  open: 'm9 5 7 7-7 7',
+  star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z'
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -29,9 +30,59 @@ let visibleEntries = [], previewItems = [], previewIndex = 0, previewRequest = 0
 let pdfTask = null, pdfDocument = null, pdfPage = 1, pdfRender = null, pdfGeneration = 0;
 try { view = localStorage.getItem('lan-drive-view') === 'grid' ? 'grid' : 'list'; } catch (_) {}
 const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
+let favourites = [], favouritesUser = null;
+function favouriteTarget() {
+  return selected?.directory ? selected : data?.share ? {name:data.name, url:data.path} : null;
+}
+function saveFavourites() {
+  try { localStorage.setItem('lan-drive-favourites:' + favouritesUser, JSON.stringify(favourites)); }
+  catch (_) { notify('Favourites could not be saved in this browser.'); }
+  renderFavourites(); controls();
+}
+function loadFavourites(user) {
+  favouritesUser = user.toLowerCase();
+  favourites = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem('lan-drive-favourites:' + favouritesUser) || '[]');
+    if (Array.isArray(saved)) favourites = saved.filter(item =>
+      item && typeof item.name === 'string' && typeof item.url === 'string' &&
+      /^\/(?!\/)[^\\?#]*\/$/.test(item.url)).slice(0, 200);
+  } catch (_) {}
+  renderFavourites();
+}
+function renderFavourites() {
+  const list = $('favourites-list'); list.replaceChildren();
+  if (!favourites.length) list.append(text('p', 'Select a folder and choose Favourite folder.', 'favourites-empty'));
+  for (const item of favourites) {
+    const row = text('div', '', 'favourite-row');
+    const open = text('button', item.name, 'favourite-open'); open.title = item.url;
+    open.addEventListener('click', () => navigate(item.url));
+    const remove = text('button', '×', 'favourite-remove');
+    remove.setAttribute('aria-label', 'Remove favourite: ' + item.name);
+    remove.addEventListener('click', () => { favourites = favourites.filter(entry => entry.url !== item.url); saveFavourites(); });
+    row.append(open, remove); list.append(row);
+  }
+}
+$('favourite').addEventListener('click', () => {
+  const item = favouriteTarget();
+  if (!item || busy || loading || !favouritesUser) return;
+  if (favourites.some(entry => entry.url === item.url)) favourites = favourites.filter(entry => entry.url !== item.url);
+  else {
+    if (favourites.length >= 200) { notify('You can save up to 200 favourite folders.'); return; }
+    favourites.push({name:item.name, url:item.url});
+  }
+  saveFavourites();
+});
 function notify(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 6500); }
 function size(value) { if (value == null) return '—'; if (value < 1024) return value + ' B'; const units = ['KB','MB','GB']; let i = -1; do { value /= 1024; i++; } while (value >= 1024 && i < 2); return value.toFixed(value < 10 ? 1 : 0) + ' ' + units[i]; }
 function controls() {
+  const target = favouriteTarget();
+  const saved = !!target && favourites.some(item => item.url === target.url);
+  $('favourite').disabled = !target || busy || loading;
+  $('favourite').setAttribute('aria-pressed', saved);
+  $('favourite-label').textContent = saved ? 'Remove favourite' : 'Favourite folder';
+  $('favourite').setAttribute('aria-label', saved ? 'Remove favourite folder' : 'Add favourite folder');
+  $('favourite').title = saved ? 'Remove favourite folder' : 'Add selected or current folder to favourites';
   const writable = !!data?.canWrite && !busy && !loading;
   $('upload').disabled = $('new-folder').disabled = !writable;
   $('rename').disabled = $('delete').disabled = !writable || !selected;
@@ -61,13 +112,13 @@ function render() {
     const row = text('div', '', 'file-row'); row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label', item.name);
     row.classList.toggle('is-selected', selected?.url === item.url); row.setAttribute('aria-pressed', selected?.url === item.url);
     const filename = text('div', '', 'filename');
-    const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
+    const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : previewKind(item) === 'video' ? 'video' : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
     const fileIcon = text('span', '', 'file-icon ' + category); fileIcon.append(icon(item.directory ? 'folder' : 'file'));
     const name = text('span', item.name, 'name'); name.title = item.name;
     filename.append(fileIcon, name);
     const date = item.modified ? new Date(item.modified).toLocaleDateString(undefined, {month:'short', day:'numeric', year:'numeric'}) : 'Shared folder';
-    const open = text('button', '', 'row-open'); open.append(icon(item.directory || previewType(item) ? 'open' : 'download'));
-    open.title = item.directory ? 'Open folder' : previewType(item) ? 'Preview file' : 'Download file'; open.setAttribute('aria-label', open.title + ': ' + item.name);
+    const open = text('button', '', 'row-open'); open.append(icon(item.directory || previewKind(item) ? 'open' : 'download'));
+    open.title = item.directory ? 'Open folder' : previewKind(item) ? 'Preview file' : 'Download file'; open.setAttribute('aria-label', open.title + ': ' + item.name);
     open.addEventListener('click', e => { e.stopPropagation(); openItem(item); });
     row.append(filename, text('span', date, 'modified'), text('span', item.directory ? 'Folder' : size(item.size), 'size'), open);
     row.addEventListener('click', () => {
@@ -97,12 +148,14 @@ function breadcrumbs() {
 }
 async function load(path) {
   const id = ++requestId; loading = true; selected = null; data = null; controls();
+  favourites = []; favouritesUser = null; $('favourites-list').replaceChildren();
   $('loading').hidden = false; $('files').replaceChildren(); $('empty').hidden = true; $('notice').hidden = true;
   try {
     const response = await fetch(path + '?list=1', {credentials:'same-origin', cache:'no-store'});
     const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not open folder.');
     if (id !== requestId) return;
     data = result; $('title').textContent = data.name; document.title = data.name + ' · LAN Drive';
+    loadFavourites(data.user);
     $('user').textContent = data.user; $('avatar').textContent = data.user.split('\\').pop().charAt(0).toUpperCase(); $('avatar').title = data.user;
     breadcrumbs(); $('notice').hidden = !data.truncated; $('notice').textContent = 'Showing the first 5,000 items in this folder.';
   } catch (error) {
@@ -114,16 +167,18 @@ async function load(path) {
 }
 function navigate(path) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path); }
 function downloadItem(item) { if (busy || item.directory) return; const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); }
-function previewType(item) {
-  if (item.directory) return null;
-  const extension = item.name.match(/\.(jpe?g|png|gif|webp|bmp|ico|pdf|txt)$/i);
-  return extension ? ({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',bmp:'image/bmp',ico:'image/x-icon',pdf:'application/pdf',txt:'text/plain'})[extension[1].toLowerCase()] : null;
-}
+const PREVIEW_KINDS = { jpg:'image', jpeg:'image', png:'image', gif:'image', webp:'image', bmp:'image', ico:'image', pdf:'pdf', txt:'text',
+  mp4:'video', m4v:'video', webm:'video', ogv:'video', ogg:'video', mov:'video', mkv:'video', avi:'video', wmv:'video',
+  flv:'video', mpg:'video', mpeg:'video', mts:'video', m2ts:'video', ts:'video', '3gp':'video', '3g2':'video', vob:'video',
+  asf:'video', divx:'video', f4v:'video', mxf:'video', rm:'video', rmvb:'video', ogm:'video', dv:'video' };
+const NATIVE_VIDEO = new Set(['mp4','m4v','webm','ogv','ogg','mov']);
+function extensionOf(name) { const match = name.match(/\.([a-z0-9]+)$/i); return match ? match[1].toLowerCase() : ''; }
+function previewKind(item) { return item.directory ? null : PREVIEW_KINDS[extensionOf(item.name)] || null; }
 function openItem(item) {
   if (busy) return;
   if (item.directory) navigate(item.url);
-  else if (previewType(item)) {
-    previewItems = visibleEntries.filter(previewType);
+  else if (previewKind(item)) {
+    previewItems = visibleEntries.filter(previewKind);
     previewIndex = previewItems.findIndex(entry => entry.url === item.url);
     $('preview').showModal(); $('preview-close').focus(); showPreview();
   } else downloadItem(item);
@@ -132,13 +187,16 @@ function clearPreview() {
   ++previewRequest; previewAbort?.abort(); previewAbort = null;
   ++pdfGeneration; pdfRender?.cancel(); pdfRender = null; pdfTask?.destroy(); pdfTask = null; pdfDocument = null;
   $('pdf-controls').hidden = true;
+  const video = $('preview-content').querySelector('video');
+  if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
   $('preview-content').replaceChildren(); $('preview-content').classList.remove('actual');
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null; $('preview-zoom').hidden = true; $('preview-zoom').textContent = 'Actual size';
 }
 async function showPreview() {
   clearPreview();
-  const id = previewRequest, item = previewItems[previewIndex], mime = previewType(item);
+  const id = previewRequest, item = previewItems[previewIndex], kind = previewKind(item);
+  const mime = kind === 'image' ? 'image/' + (extensionOf(item.name) === 'jpg' ? 'jpeg' : extensionOf(item.name)) : kind === 'pdf' ? 'application/pdf' : 'text/plain';
   const controller = new AbortController(); previewAbort = controller;
   $('preview-name').textContent = item.name;
   $('preview-count').textContent = (previewIndex + 1) + ' / ' + previewItems.length;
@@ -147,8 +205,9 @@ async function showPreview() {
   $('preview-next').disabled = previewIndex === previewItems.length - 1;
   const status = $('preview-status'), content = $('preview-content');
   status.hidden = false; status.textContent = 'Loading preview…'; content.hidden = true;
+  if (kind === 'video') { await playVideo(item, id, controller); return; }
   try {
-    const limit = (mime === 'text/plain' ? 2 : 100) * 1024 ** 2;
+    const limit = (kind === 'text' ? 2 : 100) * 1024 ** 2;
     if (item.size > limit) throw new Error('This file is too large to preview. Use Download.');
     const response = await fetch(item.url + '?preview=1', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
     if (!response.ok) throw new Error(response.status === 403 ? 'You no longer have permission to view this file.' : response.status === 413 ? 'This file is too large to preview. Use Download.' : 'Preview unavailable. The file may have moved or been deleted.');
@@ -187,6 +246,49 @@ async function showPreview() {
   } catch (error) {
     if (id !== previewRequest || error.name === 'AbortError') return;
     status.hidden = false; status.textContent = error.name === 'EncodingError' ? 'This image cannot be displayed. Use Download to open it.' : error.message;
+  }
+}
+async function playVideo(item, id, controller) {
+  const status = $('preview-status'), content = $('preview-content');
+  const video = document.createElement('video');
+  video.controls = true; video.playsInline = true; video.preload = 'metadata';
+  video.setAttribute('aria-label', item.name);
+  const fail = message => {
+    if (id !== previewRequest) return;
+    status.hidden = false; status.textContent = message; content.hidden = true;
+  };
+  const convert = async () => {
+    status.hidden = false; status.textContent = 'Preparing video…'; content.hidden = true;
+    while (id === previewRequest) {
+      let state;
+      try {
+        const response = await fetch(item.url + '?media=status', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
+        if (!response.ok) throw new Error('This video is no longer available.');
+        state = await response.json();
+      } catch (error) { if (id === previewRequest && error.name !== 'AbortError') fail(error.message); return; }
+      if (id !== previewRequest) return;
+      if (state.state === 'ready') {
+        video.dataset.converted = '1';
+        video.src = item.url + '?media=converted'; content.hidden = false; status.hidden = true;
+        video.play().catch(() => {});
+        return;
+      }
+      if (state.state === 'error') { fail(state.message || 'This video cannot be played here. Use Download.'); return; }
+      status.textContent = state.percent > 0 ? 'Preparing video… ' + state.percent + '%' : 'Preparing video…';
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  };
+  video.addEventListener('error', () => {
+    if (id !== previewRequest) return;
+    if (video.dataset.converted === '1') { fail('This video cannot be played in this browser. Use Download.'); return; }
+    video.dataset.converted = '1';
+    convert();
+  });
+  content.append(video);
+  if (NATIVE_VIDEO.has(extensionOf(item.name))) {
+    video.src = item.url + '?media=1'; content.hidden = false; status.hidden = true;
+  } else {
+    await convert();
   }
 }
 async function renderPdfPage() {

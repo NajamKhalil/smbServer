@@ -50,7 +50,7 @@ try {
         if (Test-Path -LiteralPath $menuDir) { Remove-Item -LiteralPath $menuDir -Recurse -Force }
         if (Test-Path $registryPath) { Remove-Item $registryPath -Recurse -Force }
         # Only delete known app files; leave any unrelated user-added files alone.
-        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')) {
+        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
             $path = Join-Path $installDir $file
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }
@@ -94,9 +94,25 @@ try {
         $null = Get-Command $command -ErrorAction Stop
     }
     $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')
+    # Optional payload: video conversion is available only when FFmpeg is bundled.
+    $optional = @{
+        'ffmpeg.exe' = @('ffmpeg.exe', 'dist\ffmpeg\bin\ffmpeg.exe')
+        'FFMPEG-LICENSE.txt' = @('FFMPEG-LICENSE.txt', 'dist\ffmpeg\FFMPEG-LICENSE.txt')
+    }
     foreach ($file in $files) {
         if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) {
             throw "Missing installation file: $file. Keep the distribution files together."
+        }
+    }
+    $sources = @{}
+    foreach ($file in $optional.Keys) {
+        foreach ($candidate in $optional[$file]) {
+            $candidatePath = Join-Path $PSScriptRoot $candidate
+            if (Test-Path -LiteralPath $candidatePath -PathType Leaf) {
+                $sources[$file] = $candidatePath
+                $files += $file
+                break
+            }
         }
     }
     Stop-InstalledApp
@@ -126,7 +142,7 @@ try {
     }
     Set-Acl -LiteralPath $installDir -AclObject $acl
     foreach ($file in $files) {
-        $source = Join-Path $PSScriptRoot $file
+        $source = if ($sources.ContainsKey($file)) { $sources[$file] } else { Join-Path $PSScriptRoot $file }
         $destination = Join-Path $installDir $file
         if ($source -ne $destination) {
             if (Test-Path -LiteralPath $destination) {
@@ -169,7 +185,7 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.5.2'
+        DisplayVersion = '1.6.0'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
         DisplayIcon = "$env:SystemRoot\System32\shell32.dll,15"

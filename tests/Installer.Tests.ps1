@@ -1,24 +1,24 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $root 'dist\SMB-Share-Manager-Setup-1.5.2.exe'
+$exe = Join-Path $root 'dist\SMB-Share-Manager-Setup-1.6.0.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Run Build-Installer.ps1 first.' }
 # Inspect the assembly without executing its elevated entry point.
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
-if ($assembly.GetName().Version.ToString() -ne '1.5.2.0') { throw 'Incorrect assembly version.' }
-$files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')
+if ($assembly.GetName().Version.ToString() -ne '1.6.0.0') { throw 'Incorrect assembly version.' }
+$files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')
 if ($assembly.GetManifestResourceNames().Count -ne $files.Count) { throw 'Unexpected payload resource count.' }
 foreach ($file in $files) {
     $stream = $assembly.GetManifestResourceStream("Payload.$file")
     if (-not $stream) { throw "Missing resource: $file" }
-    $buffer = New-Object IO.MemoryStream
+    $source = if ($file -eq 'ffmpeg.exe') { Join-Path $root 'dist\ffmpeg\bin\ffmpeg.exe' } elseif ($file -eq 'FFMPEG-LICENSE.txt') { Join-Path $root 'dist\ffmpeg\FFMPEG-LICENSE.txt' } else { Join-Path $root $file }
     try {
-        $stream.CopyTo($buffer)
-        $expected = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root $file)))
-        if ([Convert]::ToBase64String($buffer.ToArray()) -cne $expected) {
-            throw "Embedded payload differs from source: $file"
-        }
-    } finally { $stream.Dispose(); $buffer.Dispose() }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $actual = ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        $expected = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -cne $expected) { throw "Embedded payload differs from source: $file" }
+    } finally { $stream.Dispose() }
 }
 $expectedHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 $checksum = Get-Content -LiteralPath (Join-Path $root 'dist\SHA256SUMS.txt') -Raw
