@@ -112,7 +112,7 @@ function render() {
     const row = text('div', '', 'file-row'); row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label', item.name);
     row.classList.toggle('is-selected', selected?.url === item.url); row.setAttribute('aria-pressed', selected?.url === item.url);
     const filename = text('div', '', 'filename');
-    const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : previewKind(item) === 'video' ? 'video' : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
+    const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : ['video','audio'].includes(previewKind(item)) ? previewKind(item) : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
     const fileIcon = text('span', '', 'file-icon ' + category); fileIcon.append(icon(item.directory ? 'folder' : 'file'));
     const name = text('span', item.name, 'name'); name.title = item.name;
     filename.append(fileIcon, name);
@@ -168,10 +168,14 @@ async function load(path) {
 function navigate(path) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path); }
 function downloadItem(item) { if (busy || item.directory) return; const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); }
 const PREVIEW_KINDS = { jpg:'image', jpeg:'image', png:'image', gif:'image', webp:'image', bmp:'image', ico:'image', pdf:'pdf', txt:'text',
-  mp4:'video', m4v:'video', webm:'video', ogv:'video', ogg:'video', mov:'video', mkv:'video', avi:'video', wmv:'video',
+  mp4:'video', m4v:'video', webm:'video', ogv:'video', mov:'video', mkv:'video', avi:'video', wmv:'video',
   flv:'video', mpg:'video', mpeg:'video', mts:'video', m2ts:'video', ts:'video', '3gp':'video', '3g2':'video', vob:'video',
-  asf:'video', divx:'video', f4v:'video', mxf:'video', rm:'video', rmvb:'video', ogm:'video', dv:'video' };
+  asf:'video', divx:'video', f4v:'video', mxf:'video', rm:'video', rmvb:'video', ogm:'video', dv:'video',
+  mp3:'audio', wav:'audio', wave:'audio', m4a:'audio', aac:'audio', flac:'audio', ogg:'audio', oga:'audio',
+  opus:'audio', weba:'audio', wma:'audio', aiff:'audio', aif:'audio', amr:'audio', ac3:'audio', dts:'audio',
+  ape:'audio', mka:'audio', m4b:'audio', au:'audio', caf:'audio', wv:'audio' };
 const NATIVE_VIDEO = new Set(['mp4','m4v','webm','ogv','ogg','mov']);
+const NATIVE_AUDIO = new Set(['mp3','wav','wave','m4a','aac','flac','ogg','oga','opus','weba','m4b']);
 function extensionOf(name) { const match = name.match(/\.([a-z0-9]+)$/i); return match ? match[1].toLowerCase() : ''; }
 function previewKind(item) { return item.directory ? null : PREVIEW_KINDS[extensionOf(item.name)] || null; }
 function openItem(item) {
@@ -187,7 +191,7 @@ function clearPreview() {
   ++previewRequest; previewAbort?.abort(); previewAbort = null;
   ++pdfGeneration; pdfRender?.cancel(); pdfRender = null; pdfTask?.destroy(); pdfTask = null; pdfDocument = null;
   $('pdf-controls').hidden = true;
-  const video = $('preview-content').querySelector('video');
+  const video = $('preview-content').querySelector('video, audio');
   if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
   $('preview-content').replaceChildren(); $('preview-content').classList.remove('actual');
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -205,7 +209,7 @@ async function showPreview() {
   $('preview-next').disabled = previewIndex === previewItems.length - 1;
   const status = $('preview-status'), content = $('preview-content');
   status.hidden = false; status.textContent = 'Loading preview…'; content.hidden = true;
-  if (kind === 'video') { await playVideo(item, id, controller); return; }
+  if (kind === 'video' || kind === 'audio') { await playMedia(item, id, controller, kind); return; }
   try {
     const limit = (kind === 'text' ? 2 : 100) * 1024 ** 2;
     if (item.size > limit) throw new Error('This file is too large to preview. Use Download.');
@@ -248,9 +252,9 @@ async function showPreview() {
     status.hidden = false; status.textContent = error.name === 'EncodingError' ? 'This image cannot be displayed. Use Download to open it.' : error.message;
   }
 }
-async function playVideo(item, id, controller) {
+async function playMedia(item, id, controller, kind) {
   const status = $('preview-status'), content = $('preview-content');
-  const video = document.createElement('video');
+  const video = document.createElement(kind);
   video.controls = true; video.playsInline = true; video.preload = 'metadata';
   video.setAttribute('aria-label', item.name);
   const fail = message => {
@@ -258,12 +262,12 @@ async function playVideo(item, id, controller) {
     status.hidden = false; status.textContent = message; content.hidden = true;
   };
   const convert = async () => {
-    status.hidden = false; status.textContent = 'Preparing video…'; content.hidden = true;
+    status.hidden = false; status.textContent = 'Preparing ' + kind + '…'; content.hidden = true;
     while (id === previewRequest) {
       let state;
       try {
         const response = await fetch(item.url + '?media=status', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
-        if (!response.ok) throw new Error('This video is no longer available.');
+        if (!response.ok) throw new Error('This media file is no longer available.');
         state = await response.json();
       } catch (error) { if (id === previewRequest && error.name !== 'AbortError') fail(error.message); return; }
       if (id !== previewRequest) return;
@@ -273,19 +277,19 @@ async function playVideo(item, id, controller) {
         video.play().catch(() => {});
         return;
       }
-      if (state.state === 'error') { fail(state.message || 'This video cannot be played here. Use Download.'); return; }
-      status.textContent = state.percent > 0 ? 'Preparing video… ' + state.percent + '%' : 'Preparing video…';
+      if (state.state === 'error') { fail(state.message || 'This media file cannot be played here. Use Download.'); return; }
+      status.textContent = 'Preparing ' + kind + '…' + (state.percent > 0 ? ' ' + state.percent + '%' : '');
       await new Promise(resolve => setTimeout(resolve, 1200));
     }
   };
   video.addEventListener('error', () => {
     if (id !== previewRequest) return;
-    if (video.dataset.converted === '1') { fail('This video cannot be played in this browser. Use Download.'); return; }
+    if (video.dataset.converted === '1') { fail('This media file cannot be played in this browser. Use Download.'); return; }
     video.dataset.converted = '1';
     convert();
   });
   content.append(video);
-  if (NATIVE_VIDEO.has(extensionOf(item.name))) {
+  if ((kind === 'audio' ? NATIVE_AUDIO : NATIVE_VIDEO).has(extensionOf(item.name))) {
     video.src = item.url + '?media=1'; content.hidden = false; status.hidden = true;
   } else {
     await convert();

@@ -197,13 +197,16 @@ try {
             -f lavfi -i 'sine=frequency=440:duration=1' -c:v mpeg4 -q:v 8 -c:a libmp3lame -b:a 32k `
             -shortest (Join-Path $shared 'legacy.avi')
         Assert ($LASTEXITCODE -eq 0) 'FFmpeg fixture generation failed.'
+        & $ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=440:duration=1' `
+            -c:a wmav2 (Join-Path $shared 'voice.wma')
+        Assert ($LASTEXITCODE -eq 0) 'Audio fixture generation failed.'
         $hiddenVideo = Join-Path $shared 'hidden.mkv'
         Copy-Item -LiteralPath (Join-Path $shared 'remux.mkv') -Destination $hiddenVideo
         $acl = Get-Acl -LiteralPath $hiddenVideo
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($user.SID, 'Read', 'Deny')))
         Set-Acl -LiteralPath $hiddenVideo -AclObject $acl
         Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=status')).Status -eq 403) 'Media jobs bypassed NTFS permissions.'
-        foreach ($case in @(@('remux.mkv', 'video/mp4'), @('legacy.avi', 'video/webm'))) {
+        foreach ($case in @(@('remux.mkv', 'video/mp4'), @('legacy.avi', 'video/webm'), @('voice.wma', 'audio/ogg'))) {
             $name = $case[0]
             $expectedType = $case[1]
             $mediaState = $null
@@ -218,7 +221,10 @@ try {
             $converted = MediaRequest ($shareUrl + "$name`?media=converted")
             Assert ($converted.Status -eq 200 -and $converted.Headers['Content-Type'] -eq $expectedType) "Converted type wrong for $name."
             Assert ($converted.Body.Length -gt 100) "Converted video empty for $name."
-            if ($name -eq 'legacy.avi') {
+            if ($name -eq 'voice.wma') {
+                Assert ([Text.Encoding]::ASCII.GetString($converted.Body, 0, 4) -eq 'OggS') 'Ogg audio signature missing.'
+                Assert ([Text.Encoding]::ASCII.GetString($converted.Body).Contains('OpusHead')) 'Opus audio header missing.'
+            } elseif ($name -eq 'legacy.avi') {
                 Assert ($converted.Body[0] -eq 0x1A -and $converted.Body[1] -eq 0x45 -and $converted.Body[2] -eq 0xDF -and $converted.Body[3] -eq 0xA3) 'WebM signature missing.'
             } else {
                 Assert ([Text.Encoding]::ASCII.GetString($converted.Body, 4, 4) -eq 'ftyp') 'MP4 signature missing.'

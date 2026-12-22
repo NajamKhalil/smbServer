@@ -82,7 +82,7 @@ internal sealed class MediaJob
     public volatile string Output;
     public volatile string State = "working";
     public volatile int Percent;
-    public volatile string Message = "Preparing video\u2026";
+    public volatile string Message = "Preparing media\u2026";
     public DateTime Started = DateTime.UtcNow;
     public WindowsIdentity Identity;
 }
@@ -211,7 +211,7 @@ internal static class MediaTools
             if (working >= MaxJobs)
             {
                 job.State = "error";
-                job.Message = "Several videos are already being prepared. Wait a moment and try again.";
+                job.Message = "Several media files are already being prepared. Wait a moment and try again.";
                 return job;
             }
             // Media requests authenticate with a network logon token, which cannot
@@ -270,18 +270,19 @@ internal static class MediaTools
             string video, audio;
             if (!Probe(job.Identity, tool, input, out duration, out video, out audio))
             {
-                job.Message = "This file is not a video that can be played in a browser.";
+                job.Message = "This file has no supported audio or video stream.";
                 return;
             }
             // H.264 in a container the browser rejects (MKV, AVI, TS) only needs a
             // container change; everything else is re-encoded to VP9/Opus WebM.
             bool remux = video == "h264" && (audio == null || audio == "aac" || audio == "mp3");
-            string extension = remux ? ".mp4" : ".webm";
+            bool audioOnly = video == null;
+            string extension = audioOnly ? ".opus" : remux ? ".mp4" : ".webm";
             part = Path.Combine(directory, job.Key + ".part" + extension);
             if (File.Exists(part)) File.Delete(part);
             var errors = new StringBuilder();
             bool timedOut;
-            int exitCode = RunTool(job.Identity, tool, Arguments(remux, input, part),
+            int exitCode = RunTool(job.Identity, tool, Arguments(remux, audioOnly, input, part),
                 delegate(string line)
                 {
                     if (duration <= 0) return;
@@ -296,7 +297,7 @@ internal static class MediaTools
                 MaxMinutes * 60000, out timedOut);
             if (timedOut)
             {
-                job.Message = "This video took too long to prepare. Download it to play it locally.";
+                job.Message = "This media file took too long to prepare. Download it to play it locally.";
                 return;
             }
             if (exitCode != 0 || !File.Exists(part))
@@ -314,7 +315,7 @@ internal static class MediaTools
         }
         catch (Exception error)
         {
-            job.Message = "This video could not be prepared. " + error.Message;
+            job.Message = "This media file could not be prepared. " + error.Message;
         }
         finally
         {
@@ -330,7 +331,7 @@ internal static class MediaTools
     {
         string text = errors.Trim();
         if (text.Length > 300) text = text.Substring(text.Length - 300);
-        return "This video could not be prepared. Download it to play it locally." +
+        return "This media file could not be prepared. Download it to play it locally." +
             (text.Length == 0 ? "" : " (" + text.Replace("\r", " ").Replace("\n", " ").Trim() + ")");
     }
 
@@ -356,11 +357,18 @@ internal static class MediaTools
         if (videoMatch.Success) video = videoMatch.Groups[1].Value.ToLowerInvariant();
         Match audioMatch = AudioRx.Match(output);
         if (audioMatch.Success) audio = audioMatch.Groups[1].Value.ToLowerInvariant();
-        return video != null;
+        // Audio files may include an attached cover image. Treat that as artwork,
+        // not as a video track requiring a video conversion.
+        if (videoMatch.Success && output.Substring(videoMatch.Index).Split('\n')[0].Contains("(attached pic)"))
+            video = null;
+        return video != null || audio != null;
     }
 
-    private static string Arguments(bool remux, string input, string output)
+    private static string Arguments(bool remux, bool audioOnly, string input, string output)
     {
+        if (audioOnly)
+            return "-nostdin -hide_banner -loglevel warning -nostats -progress pipe:1 -y -protocol_whitelist file -i \"" + input +
+                "\" -map 0:a:0 -vn -sn -dn -c:a libopus -b:a 128k -ac 2 -f opus \"" + output + "\"";
         string common = "-nostdin -hide_banner -loglevel warning -nostats -progress pipe:1 -y -protocol_whitelist file -i \"" + input +
             "\" -map 0:V:0 -map 0:a:0? -sn -dn ";
         if (remux) return common + "-c copy -movflags +faststart -f mp4 \"" + output + "\"";
@@ -1312,7 +1320,10 @@ public sealed class WebFolderServer : IDisposable
     private static readonly Dictionary<string, string> VideoTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         { ".mp4", "video/mp4" }, { ".m4v", "video/mp4" }, { ".webm", "video/webm" },
-        { ".ogv", "video/ogg" }, { ".ogg", "video/ogg" }, { ".mov", "video/quicktime" }
+        { ".ogv", "video/ogg" }, { ".ogg", "audio/ogg" }, { ".mov", "video/quicktime" },
+        { ".mp3", "audio/mpeg" }, { ".wav", "audio/wav" }, { ".wave", "audio/wav" },
+        { ".m4a", "audio/mp4" }, { ".m4b", "audio/mp4" }, { ".aac", "audio/aac" }, { ".flac", "audio/flac" },
+        { ".opus", "audio/ogg" }, { ".oga", "audio/ogg" }, { ".weba", "audio/webm" }
     };
 
     private void ServeMedia(HttpListenerContext context, string path)
@@ -1324,7 +1335,7 @@ public sealed class WebFolderServer : IDisposable
             if (tool == null)
             {
                 Json(context, 200, new { state = "error", percent = 0,
-                    message = "Video conversion is not available on this PC. Download this file to play it locally." });
+                    message = "Media conversion is not available on this PC. Download this file to play it locally." });
                 return;
             }
             // Confirm this account can read the file before FFmpeg is launched.
@@ -1342,7 +1353,7 @@ public sealed class WebFolderServer : IDisposable
             catch (UnauthorizedAccessException)
             {
                 Json(context, 200, new { state = "error", percent = 0,
-                    message = "Video conversion is not available for this account. Download this file to play it locally." });
+                    message = "Media conversion is not available for this account. Download this file to play it locally." });
                 return;
             }
             Json(context, 200, new { state = job.State, percent = job.Percent, message = job.Message });
@@ -1356,7 +1367,7 @@ public sealed class WebFolderServer : IDisposable
             string output = MediaTools.OutputFor(path, WindowsIdentity.GetCurrent().User.Value);
             if (output == null)
             {
-                Reply(context, 409, "Video not ready", "Wait for the video to finish preparing.");
+                Reply(context, 409, "Media not ready", "Wait for the file to finish preparing.");
                 return;
             }
             string prepared;

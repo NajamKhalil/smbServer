@@ -73,6 +73,16 @@ in `dist\ffmpeg\bin\`, then on `PATH`. No separate FFmpeg install, CDN, or
 browser extension is needed; the browser must support HTML5 video (VP9 playback
 is available in current Chrome, Edge, and Firefox).
 
+## Web audio
+
+Double-click an audio file to open playback controls with seeking and volume.
+MP3, WAV, M4A/M4B, AAC, FLAC, OGG, and Opus try direct playback first.
+Other supported formats (including WMA, AIFF, AMR, AC3, APE, and MKA), or formats
+the browser rejects, are converted by the bundled FFmpeg to Opus audio.
+Preparation progress, per-account caching, and source permission checks work
+the same way as video. Unsupported or protected files can still be downloaded.
+Favourites and audio playback are included in the v1.6.0 installer.
+
 For UI regression checks, run `python tests/WebPreview.py`, open its loopback
 Project files folder, then run `tests/WebPreview.Tests.js` in the browser console.
 `tests/Browser.Tests.ps1` checks authenticated preview and video requests,

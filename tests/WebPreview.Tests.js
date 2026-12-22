@@ -65,6 +65,16 @@
   assert($('preview-status').hidden && !$('preview-content').hidden, 'Converted video not shown.');
   await ready(converted);
   assert(converted.videoWidth === 64 && converted.duration > 0.5, 'Converted video metadata missing.');
+  for (const [name, mode] of [['Song.wav', '1'], ['Voice.wma', 'converted']]) {
+    previewIndex = previewItems.findIndex(item => item.name === name);
+    await showPreview();
+    const audio = document.querySelector('#preview-content audio');
+    assert(audio && audio.getAttribute('src') === previewItems[previewIndex].url + '?media=' + mode, 'Audio source wrong: ' + name);
+    await ready(audio);
+    assert(audio.duration > 0.5 && audio.controls, 'Audio metadata or controls missing: ' + name);
+    clearPreview();
+    assert(!audio.getAttribute('src') && !document.querySelector('#preview-content audio'), 'Audio resources leaked.');
+  }
   const originalClick = HTMLAnchorElement.prototype.click;
   let downloaded;
   try {
@@ -93,5 +103,5 @@
   await new Promise(resolve => requestAnimationFrame(resolve));
   assert(!previewUrl && !pdfDocument && !$('preview-content').childElementCount, 'Preview resources leaked after close.');
   assert(getComputedStyle($('preview')).display === 'none', 'Closed preview remains visible.');
-  return 'PASS: favourites persistence/account separation/navigation/removal, image decoding/zoom, inert Unicode TXT, PDF rendering/pages, direct and converted video playback, independent downloads, rapid switching, errors, size limits, cleanup.';
+  return 'PASS: favourites persistence/account separation/navigation/removal, image decoding/zoom, inert Unicode TXT, PDF rendering/pages, direct and converted video/audio playback, independent downloads, rapid switching, errors, size limits, cleanup.';
 })();

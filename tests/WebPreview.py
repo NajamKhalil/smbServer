@@ -3,6 +3,8 @@ import json
 import base64
 import re
 import threading
+import io
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -34,12 +36,21 @@ def sample_pdf():
     return result + f"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
 
 
+audio = io.BytesIO()
+with wave.open(audio, "wb") as wav:
+    wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+    wav.writeframes(b"\0\0" * 8000)
+TINY_WAV = audio.getvalue()
+TINY_OPUS = base64.b64decode("T2dnUwACAAAAAAAAAACb5/mcAAAAALJhpGMBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAAJvn+ZwBAAAAgdt5owE+T3B1c1RhZ3MNAAAATGF2ZjYyLjEyLjEwNAEAAAAdAAAAZW5jb2Rlcj1MYXZjNjIuMjguMTA0IGxpYm9wdXNPZ2dTAACAuwAAAAAAAJvn+ZwCAAAAPDlnLTIDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA/j//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//vj//k9nZ1MABLi8AAAAAAAAm+f5nAMAAADI2XJCAQP4//4=")
+
 files = {
     "/Project%20files/Cover%20image.png": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII="),
     "/Project%20files/Project%20brief.pdf": sample_pdf(),
     "/Project%20files/Meeting%20notes.txt": "Meeting notes\nUnicode: café ✓\n<script>alert('must stay text')</script>".encode(),
     "/Project%20files/Clip.mp4": TINY_MP4,
     "/Project%20files/Old%20recording.avi": b"conversion source placeholder",
+    "/Project%20files/Song.wav": TINY_WAV,
+    "/Project%20files/Voice.wma": b"audio conversion source placeholder",
 }
 
 # Number of status polls served per path; conversion is simulated without FFmpeg.
@@ -57,7 +68,8 @@ folders = {
     "/Project%20files/": [entry("Design assets", True), entry("Documents", True),
                         entry("Project brief.pdf", size=1240050), entry("Budget.xlsx", size=36100),
                         entry("Meeting notes.txt", size=3412), entry("Cover image.png", size=2541000),
-                        entry("Clip.mp4", size=len(TINY_MP4)), entry("Old recording.avi", size=31)],
+                        entry("Clip.mp4", size=len(TINY_MP4)), entry("Old recording.avi", size=31),
+                        entry("Song.wav", size=len(TINY_WAV)), entry("Voice.wma", size=35)],
     "/Project%20files/Design%20assets/": [],
     "/Project%20files/Documents/": [],
     "/Family%20photos/": [entry("Vacation.jpg", size=8300200)],
@@ -128,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
                        "text/css" if name.endswith(".css") else "text/javascript")
         elif request.path in files and "media" in args:
             media = args["media"][0]
-            convertible = request.path.endswith(".avi")
+            convertible = request.path.endswith((".avi", ".wma"))
             if media == "status":
                 if not convertible:
                     self.reply(200, {"state": "error", "percent": 0, "message": "Playable directly."})
@@ -140,12 +152,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, state)
             elif media == "converted":
                 if convertible:
-                    self.media_reply(TINY_WEBM, "video/webm")
+                    if request.path.endswith(".wma"):
+                        self.media_reply(TINY_OPUS, "audio/ogg")
+                    else:
+                        self.media_reply(TINY_WEBM, "video/webm")
                 else:
                     self.reply(409, {"error": "Not ready."})
             else:
                 body = files[request.path]
-                self.media_reply(body, "video/mp4" if request.path.endswith(".mp4") else "application/octet-stream")
+                self.media_reply(body, "audio/wav" if request.path.endswith(".wav") else "video/mp4" if request.path.endswith(".mp4") else "application/octet-stream")
         elif request.path in files:
             self.reply(200, files[request.path], "application/octet-stream")
         elif request.path not in folders:
