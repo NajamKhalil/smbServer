@@ -25,6 +25,8 @@ function icon(name) {
 document.querySelectorAll('[data-icon]').forEach(el => el.append(icon(el.dataset.icon)));
 let data = null, selected = null, loading = false, busy = false, requestId = 0, activeUpload = null, cancelUploads = false, toastTimer;
 let view = 'list';
+let visibleEntries = [], previewItems = [], previewIndex = 0, previewRequest = 0, previewAbort = null, previewUrl = null;
+let pdfTask = null, pdfDocument = null, pdfPage = 1, pdfRender = null, pdfGeneration = 0;
 try { view = localStorage.getItem('lan-drive-view') === 'grid' ? 'grid' : 'list'; } catch (_) {}
 const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
 function notify(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 6500); }
@@ -49,6 +51,7 @@ function render() {
      order === 'size' ? (b.size || 0) - (a.size || 0) : 0) ||
     a.name.localeCompare(b.name, undefined, {numeric:true, sensitivity:'base'}));
   const container = $('files'); container.replaceChildren(); container.className = 'files ' + view;
+  visibleEntries = entries;
   $('list-view').classList.toggle('selected', view === 'list'); $('grid-view').classList.toggle('selected', view === 'grid');
   $('list-view').setAttribute('aria-pressed', view === 'list'); $('grid-view').setAttribute('aria-pressed', view === 'grid');
   const header = text('div', '', 'list-header');
@@ -63,8 +66,8 @@ function render() {
     const name = text('span', item.name, 'name'); name.title = item.name;
     filename.append(fileIcon, name);
     const date = item.modified ? new Date(item.modified).toLocaleDateString(undefined, {month:'short', day:'numeric', year:'numeric'}) : 'Shared folder';
-    const open = text('button', '', 'row-open'); open.append(icon(item.directory ? 'open' : 'download'));
-    open.title = item.directory ? 'Open folder' : 'Download file'; open.setAttribute('aria-label', open.title + ': ' + item.name);
+    const open = text('button', '', 'row-open'); open.append(icon(item.directory || previewType(item) ? 'open' : 'download'));
+    open.title = item.directory ? 'Open folder' : previewType(item) ? 'Preview file' : 'Download file'; open.setAttribute('aria-label', open.title + ': ' + item.name);
     open.addEventListener('click', e => { e.stopPropagation(); openItem(item); });
     row.append(filename, text('span', date, 'modified'), text('span', item.directory ? 'Folder' : size(item.size), 'size'), open);
     row.addEventListener('click', () => {
@@ -110,7 +113,119 @@ async function load(path) {
   }
 }
 function navigate(path) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path); }
-function openItem(item) { if (busy) return; if (item.directory) navigate(item.url); else { const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); } }
+function downloadItem(item) { if (busy || item.directory) return; const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); }
+function previewType(item) {
+  if (item.directory) return null;
+  const extension = item.name.match(/\.(jpe?g|png|gif|webp|bmp|ico|pdf|txt)$/i);
+  return extension ? ({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',bmp:'image/bmp',ico:'image/x-icon',pdf:'application/pdf',txt:'text/plain'})[extension[1].toLowerCase()] : null;
+}
+function openItem(item) {
+  if (busy) return;
+  if (item.directory) navigate(item.url);
+  else if (previewType(item)) {
+    previewItems = visibleEntries.filter(previewType);
+    previewIndex = previewItems.findIndex(entry => entry.url === item.url);
+    $('preview').showModal(); $('preview-close').focus(); showPreview();
+  } else downloadItem(item);
+}
+function clearPreview() {
+  ++previewRequest; previewAbort?.abort(); previewAbort = null;
+  ++pdfGeneration; pdfRender?.cancel(); pdfRender = null; pdfTask?.destroy(); pdfTask = null; pdfDocument = null;
+  $('pdf-controls').hidden = true;
+  $('preview-content').replaceChildren(); $('preview-content').classList.remove('actual');
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null; $('preview-zoom').hidden = true; $('preview-zoom').textContent = 'Actual size';
+}
+async function showPreview() {
+  clearPreview();
+  const id = previewRequest, item = previewItems[previewIndex], mime = previewType(item);
+  const controller = new AbortController(); previewAbort = controller;
+  $('preview-name').textContent = item.name;
+  $('preview-count').textContent = (previewIndex + 1) + ' / ' + previewItems.length;
+  $('preview-download').href = item.url; $('preview-download').download = item.name;
+  $('preview-prev').disabled = previewIndex === 0;
+  $('preview-next').disabled = previewIndex === previewItems.length - 1;
+  const status = $('preview-status'), content = $('preview-content');
+  status.hidden = false; status.textContent = 'Loading preview…'; content.hidden = true;
+  try {
+    const limit = (mime === 'text/plain' ? 2 : 100) * 1024 ** 2;
+    if (item.size > limit) throw new Error('This file is too large to preview. Use Download.');
+    const response = await fetch(item.url + '?preview=1', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
+    if (!response.ok) throw new Error(response.status === 403 ? 'You no longer have permission to view this file.' : response.status === 413 ? 'This file is too large to preview. Use Download.' : 'Preview unavailable. The file may have moved or been deleted.');
+    const blob = await response.blob();
+    if (id !== previewRequest) return;
+    if (blob.size > limit) throw new Error('This file is too large to preview. Use Download.');
+    if (mime === 'text/plain') {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (id !== previewRequest) return;
+      const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
+      content.append(text('pre', new TextDecoder(encoding).decode(bytes)));
+    } else {
+      previewUrl = URL.createObjectURL(new Blob([blob], {type:mime}));
+      if (mime === 'application/pdf') {
+        const pdfjs = await import('/?asset=PdfRenderer.mjs');
+        if (id !== previewRequest) return;
+        pdfjs.GlobalWorkerOptions.workerSrc = '/?asset=PdfWorker.mjs';
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (id !== previewRequest) return;
+        pdfTask = pdfjs.getDocument({data:bytes,isEvalSupported:false,useWasm:false,useSystemFonts:true});
+        pdfTask.onPassword = () => { if (id === previewRequest) { status.hidden = false; status.textContent = 'This PDF needs a password. Download it to open it.'; } };
+        const loadedDocument = await pdfTask.promise;
+        if (id !== previewRequest) return;
+        pdfDocument = loadedDocument;
+        pdfPage = 1; $('pdf-controls').hidden = false;
+        await renderPdfPage();
+        if (id !== previewRequest) return;
+      } else {
+        const image = new Image(); image.alt = item.name; image.src = previewUrl;
+        await image.decode();
+        if (id !== previewRequest) return;
+        content.append(image); $('preview-zoom').hidden = false;
+      }
+    }
+    status.hidden = true; content.hidden = false;
+  } catch (error) {
+    if (id !== previewRequest || error.name === 'AbortError') return;
+    status.hidden = false; status.textContent = error.name === 'EncodingError' ? 'This image cannot be displayed. Use Download to open it.' : error.message;
+  }
+}
+async function renderPdfPage() {
+  const generation = ++pdfGeneration, doc = pdfDocument;
+  pdfRender?.cancel();
+  $('pdf-prev').disabled = pdfPage <= 1;
+  $('pdf-next').disabled = pdfPage >= doc.numPages;
+  $('pdf-page').textContent = pdfPage + ' / ' + doc.numPages;
+  try {
+    const page = await doc.getPage(pdfPage);
+    if (generation !== pdfGeneration) return;
+    const original = page.getViewport({scale:1});
+    const width = Math.min(1400, Math.max(300, $('preview').clientWidth - 32));
+    const scale = Math.min(width / original.width, Math.sqrt(8000000 / (original.width * original.height)));
+    const viewport = page.getViewport({scale});
+    const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+    canvas.setAttribute('aria-label', 'PDF page ' + pdfPage); canvas.setAttribute('role','img');
+    pdfRender = page.render({canvasContext:canvas.getContext('2d'),viewport});
+    await pdfRender.promise;
+    if (generation !== pdfGeneration) return;
+    $('preview-content').replaceChildren(canvas);
+    $('preview-content').scrollTop = 0;
+  } catch (error) {
+    if (generation !== pdfGeneration || error.name === 'RenderingCancelledException') return;
+    $('preview-status').hidden = false; $('preview-status').textContent = 'Could not render this PDF page. Use Download to open it.';
+    throw error;
+  }
+}
+for (const [id, delta] of [['pdf-prev',-1],['pdf-next',1]]) $(id).addEventListener('click', () => {
+  if (!pdfDocument) return;
+  pdfPage = Math.max(1, Math.min(pdfDocument.numPages, pdfPage + delta)); renderPdfPage().catch(() => {});
+});
+function stepPreview(delta) { const next = previewIndex + delta; if (next >= 0 && next < previewItems.length) { previewIndex = next; showPreview(); } }
+$('preview-close').addEventListener('click', () => $('preview').close());
+$('preview').addEventListener('close', clearPreview);
+$('preview-prev').addEventListener('click', () => stepPreview(-1));
+$('preview-next').addEventListener('click', () => stepPreview(1));
+$('preview-zoom').addEventListener('click', () => { const actual = $('preview-content').classList.toggle('actual'); $('preview-zoom').textContent = actual ? 'Fit to screen' : 'Actual size'; });
+$('preview').addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepPreview(e.key === 'ArrowLeft' ? -1 : 1); } });
 function ask(title, description, initial, confirmText = 'Save', danger = false) {
   return new Promise(resolve => {
     $('dialog-title').textContent = title; $('dialog-description').textContent = description;
@@ -176,7 +291,7 @@ $('delete').addEventListener('click', async () => {
   const yes = await ask('Delete ' + item.name + '?','This permanently deletes the item from the PC. There is no web recycle bin. Folders must be empty.',null,'Delete',true);
   if (yes) mutate('delete',item.name);
 });
-$('download').addEventListener('click', () => { if (selected) openItem(selected); });
+$('download').addEventListener('click', () => { if (selected) downloadItem(selected); });
 $('home').addEventListener('click', () => navigate('/'));
 document.querySelector('.brand').addEventListener('click', e => { e.preventDefault(); navigate('/'); });
 $('refresh').addEventListener('click', () => { if (!busy) load(location.pathname); });
@@ -184,7 +299,7 @@ $('search').addEventListener('input', () => { selected = null; render(); });
 $('sort').addEventListener('change', render);
 for (const mode of ['list','grid']) $(mode + '-view').addEventListener('click', () => { view = mode; try { localStorage.setItem('lan-drive-view',mode); } catch (_) {} render(); });
 window.addEventListener('popstate', () => load(location.pathname));
-document.addEventListener('keydown', e => { if (e.key === '/' && !['INPUT','TEXTAREA'].includes(e.target.tagName) && !$('dialog').open) { e.preventDefault(); $('search').focus(); } });
+document.addEventListener('keydown', e => { if (e.key === '/' && !['INPUT','TEXTAREA'].includes(e.target.tagName) && !$('dialog').open && !$('preview').open) { e.preventDefault(); $('search').focus(); } });
 let dragging = 0;
 window.addEventListener('dragenter', e => { if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); dragging++; if (data?.canWrite && !busy) { $('drop-overlay').hidden = false; $('drop-folder').textContent = 'Into ' + data.name; } } });
 window.addEventListener('dragover', e => { e.preventDefault(); });

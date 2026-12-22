@@ -6,7 +6,7 @@ SMB Share Manager is a lightweight desktop interface for Windows' built-in SMB
 server. Choose a folder, select who can access it, and copy a network path—without
 having to configure each share through Windows administration tools.
 
-[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest/download/SMB-Share-Manager-Setup-1.4.2.exe)
+[**Download the Windows installer**](https://github.com/NajamKhalil/smbServer/releases/latest)
  · [All releases](https://github.com/NajamKhalil/smbServer/releases)
  · [Report an issue](https://github.com/NajamKhalil/smbServer/issues)
 
@@ -17,11 +17,36 @@ having to configure each share through Windows administration tools.
 - **Username and password controls:** create a local sharing account or verify an existing account.
 - **Encrypted SMB:** new shares require SMB 3 encryption.
 - **HTTPS browser access:** sign in with the same SMB Windows account to browse and download.
+- **In-app previews:** images, PDF pages, and TXT files in a full-screen web viewer.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
 - **Automatic startup:** app at sign-in; Windows SMB service at boot.
 - **Single-file installer:** Start menu shortcuts and a Windows uninstall entry.
+
+## Web previews
+
+Double-click a supported file, press Enter on its row, or use its **Preview file**
+button. Browse the current filtered/sorted folder with Previous/Next or the arrow
+keys; press Esc to close. Images offer Fit to screen / Actual size. PDFs have
+separate page controls. The Download buttons always save the original file.
+
+Supported: JPEG, PNG, GIF, WebP, BMP, ICO, PDF, and TXT (UTF-8 or BOM-marked UTF-16).
+Preview limits are 100 MB for images/PDFs and 2 MB for text; larger files remain
+downloadable. Password-protected PDFs should be downloaded and opened locally.
+PDF previews render pages rather than interactive forms or embedded scripts.
+Previews use the same Windows sign-in, live SMB share permissions, and NTFS access.
+
+PDF rendering uses bundled Mozilla PDF.js **6.5.438** (Apache-2.0;
+`PDFJS-LICENSE.txt`). No CDN or Internet connection is needed at runtime.
+`PdfRenderer.mjs` and `PdfWorker.mjs` are the unmodified legacy builds from the
+versioned `pdfjs-dist` npm package. Advanced PDFs requiring external CMaps or
+specialized image codecs may need a local PDF reader.
+
+For UI regression checks, run `python tests/WebPreview.py`, open its loopback
+Project files folder, then run `tests/WebPreview.Tests.js` in the browser console.
+`tests/Browser.Tests.ps1` checks authenticated preview requests and permission
+denials using an isolated temporary share (requires administrator approval).
 
 ## Requirements
 
@@ -35,7 +60,7 @@ No Python, .NET SDK, separate SMB server, or third-party runtime installation is
 
 ## Install
 
-1. Download **`SMB-Share-Manager-Setup-1.4.2.exe`** from the
+1. Download the **Windows setup EXE** from the
    [latest release](https://github.com/NajamKhalil/smbServer/releases/latest).
 2. Double-click the file and approve the Windows administrator prompt.
 3. Confirm installation. Open the app from its **system tray icon**
@@ -227,7 +252,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.4.2.exe
+dist/SMB-Share-Manager-Setup-1.5.2.exe
 dist/SHA256SUMS.txt
 ```
 

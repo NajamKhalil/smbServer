@@ -1,5 +1,7 @@
 """Loopback-only UI fixture. All mutations are in memory; no Windows/filesystem access."""
 import json
+import base64
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -7,6 +9,34 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 18765
+CSP = re.search(r'Headers\["Content-Security-Policy"\] = "([^"]+)"',
+                (ROOT / "BrowserServer.cs").read_text()).group(1)
+
+
+def sample_pdf():
+    stream = b"BT /F1 24 Tf 72 720 Td (LAN Drive PDF preview) Tj ET"
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"]
+    result = b"%PDF-1.4\n"
+    offsets = [0]
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(result))
+        result += str(index).encode() + b" 0 obj\n" + obj + b"\nendobj\n"
+    xref = len(result)
+    result += b"xref\n0 7\n0000000000 65535 f \n"
+    result += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets[1:])
+    return result + f"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+
+
+files = {
+    "/Project%20files/Cover%20image.png": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII="),
+    "/Project%20files/Project%20brief.pdf": sample_pdf(),
+    "/Project%20files/Meeting%20notes.txt": "Meeting notes\nUnicode: café ✓\n<script>alert('must stay text')</script>".encode(),
+}
 
 
 def entry(name, folder=False, size=0):
@@ -35,6 +65,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(body)
 
@@ -44,12 +77,16 @@ class Handler(BaseHTTPRequestHandler):
         if request.path == "/__stop":
             self.reply(200, {})
             threading.Thread(target=self.server.shutdown).start()
+        elif request.path == "/__tests":
+            self.reply(200, (ROOT / "tests" / "WebPreview.Tests.js").read_bytes(), "text/javascript")
         elif "asset" in args:
             name = args["asset"][0]
-            if name not in ("WebApp.css", "WebApp.js"):
+            if name not in ("WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs"):
                 return self.reply(404, {})
             self.reply(200, (ROOT / name).read_bytes(),
                        "text/css" if name.endswith(".css") else "text/javascript")
+        elif request.path in files:
+            self.reply(200, files[request.path], "application/octet-stream")
         elif request.path not in folders:
             self.reply(404, {"error": "Folder not found."})
         elif "list" in args:

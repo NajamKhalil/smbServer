@@ -111,9 +111,11 @@ try {
         Assert $writeBlocked 'Read-only SMB access permitted a write.'
     } finally { $secret.Dispose() }
     $grant = New-Object BrowserGrant
-    $grant.Name = 'Photos <script>'
+    $grant.Name = $testShare.Name
     $grant.Root = $shared
+    $shareUrl = '/' + [Uri]::EscapeDataString($grant.Name) + '/'
     $server = New-Object WebFolderServer
+    $server.LoadAssets((Split-Path $PSScriptRoot -Parent))
     $server.Update([BrowserGrant[]]@($grant))
     $server.Start($port)
     Assert ((Request '/' 'GET' $false).Status -eq 401) 'Anonymous requests must require sign-in.'
@@ -122,26 +124,41 @@ try {
         $account += 'Missing'
         Assert ((Request '/').Status -eq 401) 'Invalid credentials were accepted.'
     } finally { $account = $validAccount }
-    $index = Request '/'
-    Assert ($index.Status -eq 200 -and $index.Body.Contains('Photos &lt;script&gt;')) 'Missing share on home page.'
-    Assert ($index.Body.Contains('/Photos%20%3Cscript%3E/')) 'Share URL was not encoded.'
+    $index = Request '/?list=1'
+    Assert ($index.Status -eq 200 -and $index.Body.Contains($grant.Name)) 'Missing share on home page.'
+    Assert ((($index.Body | ConvertFrom-Json).entries[0].url) -eq $shareUrl) 'Share URL was not encoded.'
+    Assert ((Request '/?asset=PdfRenderer.mjs').Headers['Content-Type'].StartsWith('text/javascript')) 'PDF renderer missing.'
+    Assert ((Request '/?asset=PdfWorker.mjs').Status -eq 200) 'PDF worker missing.'
     Assert ((Request '/' 'HEAD').Status -eq 200) 'Home page HEAD failed.'
     Assert ((Request '/incorrect/').Status -eq 404) 'Unknown share was accepted.'
-    $listing = Request '/Photos%20%3Cscript%3E/'
+    $listing = Request ($shareUrl + '?list=1')
     Assert ($listing.Status -eq 200) 'Folder listing failed.'
-    Assert ($listing.Body.Contains('Photos &lt;script&gt;')) 'Share title was not HTML escaped.'
-    Assert ($listing.Body.Contains('hello &amp; world.txt')) 'Filename was not HTML escaped.'
+    Assert (($listing.Body | ConvertFrom-Json).name -eq $grant.Name) 'Share title missing.'
+    Assert ('hello & world.txt' -in ($listing.Body | ConvertFrom-Json).entries.name) 'Filename missing.'
     Assert (-not $listing.Body.Contains('junction')) 'Junction was listed.'
     Assert ($listing.Headers['Referrer-Policy'] -eq 'no-referrer') 'Referrer policy missing.'
-    $download = Request '/Photos%20%3Cscript%3E/hello%20%26%20world.txt'
+    $download = Request ($shareUrl + 'hello%20%26%20world.txt')
     Assert ($download.Status -eq 200 -and $download.Body -eq 'download content') 'Download content mismatch.'
     Assert ($download.Headers['Content-Disposition'].StartsWith('attachment;')) 'Files must download as attachments.'
-    Assert ((Request '/Photos%20%3Cscript%3E/folder/nested.txt').Body -eq 'nested content') 'Nested download failed.'
-    Assert ((Request '/Photos%20%3Cscript%3E/folder/').Status -eq 200) 'Nested folder listing failed.'
-    Assert ((Request '/Photos%20%3Cscript%3E/missing.txt').Status -eq 404) 'Missing file must return 404.'
-    Assert ((Request '/Photos%20%3Cscript%3E/folder%2fnested.txt').Status -eq 403) 'Encoded separator was accepted.'
-    Assert ((Request '/Photos%20%3Cscript%3E/' 'POST').Status -eq 405) 'Write method was accepted.'
-    $head = Request '/Photos%20%3Cscript%3E/hello%20%26%20world.txt' 'HEAD'
+    $preview = Request ($shareUrl + 'hello%20%26%20world.txt?preview=1')
+    Assert ($preview.Status -eq 200 -and $preview.Body -eq 'download content') 'TXT preview failed.'
+    Assert ($preview.Headers['Content-Disposition'].StartsWith('attachment;')) 'Raw shared content must stay an attachment.'
+    Assert ((Request ($shareUrl + 'hello%20%26%20world.txt?preview=1') 'GET' $false).Status -eq 401) 'Anonymous preview allowed.'
+    [IO.File]::WriteAllText((Join-Path $shared 'active.html'), '<script>alert(1)</script>')
+    Assert ((Request ($shareUrl + 'active.html?preview=1')).Status -eq 415) 'Active file preview allowed.'
+    $large = [IO.File]::Create((Join-Path $shared 'large.txt'))
+    try { $large.SetLength(2MB + 1) } finally { $large.Dispose() }
+    Assert ((Request ($shareUrl + 'large.txt?preview=1')).Status -eq 413) 'Text preview limit ignored.'
+    foreach ($extension in @('png','pdf')) {
+        [IO.File]::WriteAllText((Join-Path $shared "sample.$extension"), 'fixture bytes')
+        Assert ((Request ($shareUrl + "sample.$extension`?preview=1")).Status -eq 200) "$extension preview request failed."
+    }
+    Assert ((Request ($shareUrl + 'folder/nested.txt')).Body -eq 'nested content') 'Nested download failed.'
+    Assert ((Request ($shareUrl + 'folder/')).Status -eq 200) 'Nested folder listing failed.'
+    Assert ((Request ($shareUrl + 'missing.txt?preview=1')).Status -eq 404) 'Missing preview must return 404.'
+    Assert ((Request ($shareUrl + 'folder%2fnested.txt?preview=1')).Status -eq 403) 'Encoded separator was accepted.'
+    Assert ((Request $shareUrl 'POST').Status -eq 403) 'Unprotected write method was accepted.'
+    $head = Request ($shareUrl + 'hello%20%26%20world.txt?preview=1') 'HEAD'
     Assert ($head.Status -eq 200 -and $head.Body.Length -eq 0) 'HEAD must not send a body.'
     $denied = Join-Path $shared 'denied.txt'
     [IO.File]::WriteAllText($denied, 'private')
@@ -149,12 +166,15 @@ try {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
         $user.SID, 'Read', 'Deny')))
     Set-Acl -LiteralPath $denied -AclObject $acl
-    Assert ((Request '/Photos%20%3Cscript%3E/denied.txt').Status -eq 403) 'Browser bypassed NTFS permissions.'
-    Assert ((Request '/Photos%20%3Cscript%3E/').Status -eq 200) 'An inaccessible file broke the folder listing.'
+    Assert ((Request ($shareUrl + 'denied.txt?preview=1')).Status -eq 403) 'Preview bypassed NTFS permissions.'
+    Assert ((Request $shareUrl).Status -eq 200) 'An inaccessible file broke the folder listing.'
+    Block-SmbShareAccess -Name $testShare.Name -AccountName $account -Force | Out-Null
+    Assert ((Request ($shareUrl + 'hello%20%26%20world.txt?preview=1')).Status -eq 403) 'Preview bypassed SMB deny.'
+    Unblock-SmbShareAccess -Name $testShare.Name -AccountName $account -Force | Out-Null
     $server.Update([BrowserGrant[]]@())
-    Assert ((Request '/Photos%20%3Cscript%3E/').Status -eq 404) 'Disabled share still works.'
-    Assert (-not (Request '/').Body.Contains('Photos')) 'Disabled share still listed.'
-    Write-Output 'PASS: SMB username/password and read-only access; HTTPS sign-in, account/NTFS enforcement, downloads, path checks, and revocation.'
+    Assert ((Request ($shareUrl + 'hello%20%26%20world.txt?preview=1')).Status -eq 404) 'Disabled share preview still works.'
+    Assert (@(((Request '/?list=1').Body | ConvertFrom-Json).entries).Count -eq 0) 'Disabled share still listed.'
+    Write-Output 'PASS: HTTPS previews/downloads, PDF assets, preview limits, sign-in, SMB/NTFS deny enforcement, path checks, and revocation.'
 } finally {
     if ($server) { $server.Dispose() }
     if ($testDrive) { Remove-PSDrive -Name $testDrive.Name -Force }

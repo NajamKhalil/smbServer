@@ -124,7 +124,7 @@ public sealed class WebFolderServer : IDisposable
 
     public void LoadAssets(string directory)
     {
-        foreach (string name in new[] { "WebApp.html", "WebApp.css", "WebApp.js" })
+        foreach (string name in new[] { "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs" })
             assets[name] = File.ReadAllBytes(Path.Combine(directory, name));
     }
 
@@ -412,7 +412,7 @@ public sealed class WebFolderServer : IDisposable
         response.Headers["Referrer-Policy"] = "no-referrer";
         response.Headers["X-Content-Type-Options"] = "nosniff";
         response.Headers["X-Frame-Options"] = "DENY";
-        response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+        response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src blob:; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         try
         {
             string method = context.Request.HttpMethod;
@@ -427,7 +427,7 @@ public sealed class WebFolderServer : IDisposable
             {
                 if (method == "POST") { Reply(context, 405, "Choose a folder", "Changes require a shared folder."); return; }
                 string asset = context.Request.QueryString["asset"];
-                if (asset == "WebApp.css" || asset == "WebApp.js") { Asset(context, asset); return; }
+                if (asset == "WebApp.css" || asset == "WebApp.js" || asset == "PdfRenderer.mjs" || asset == "PdfWorker.mjs") { Asset(context, asset); return; }
                 ShowShares(context);
                 return;
             }
@@ -495,6 +495,17 @@ public sealed class WebFolderServer : IDisposable
                 using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     VerifyOpenedPath(file.SafeFileHandle, path);
+                    if (context.Request.QueryString["preview"] == "1")
+                    {
+                        string extension = Path.GetExtension(path).ToLowerInvariant();
+                        bool image = extension == ".jpg" || extension == ".jpeg" || extension == ".png" ||
+                            extension == ".gif" || extension == ".webp" || extension == ".bmp" || extension == ".ico";
+                        if (!image && extension != ".pdf" && extension != ".txt")
+                        { Reply(context, 415, "Preview unavailable", "Download this file to open it."); return; }
+                        long limit = extension == ".txt" ? 2L * 1024 * 1024 : 100L * 1024 * 1024;
+                        if (file.Length > limit)
+                        { Reply(context, 413, "Preview too large", "Download this file to open it."); return; }
+                    }
                     response.ContentType = "application/octet-stream";
                     response.Headers["Content-Disposition"] = "attachment; filename=\"download\"; filename*=UTF-8''" + Uri.EscapeDataString(Path.GetFileName(path));
                     response.ContentLength64 = file.Length;
@@ -606,7 +617,7 @@ public sealed class WebFolderServer : IDisposable
     {
         byte[] data;
         if (!assets.TryGetValue(name, out data)) throw new FileNotFoundException();
-        string type = name.EndsWith(".js") ? "text/javascript" : name.EndsWith(".css") ? "text/css" : "text/html";
+        string type = name.EndsWith(".js") || name.EndsWith(".mjs") ? "text/javascript" : name.EndsWith(".css") ? "text/css" : "text/html";
         Send(context, 200, type + "; charset=utf-8", data);
     }
 

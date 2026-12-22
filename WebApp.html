@@ -47,6 +47,24 @@
   <section id="transfer" class="transfer" hidden aria-live="polite"><div><strong id="transfer-title">Uploading</strong><button id="cancel-upload" aria-label="Cancel current upload">Cancel</button></div><p id="transfer-file"></p><progress id="progress" max="100" value="0"></progress></section>
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><p id="dialog-description"></p><label id="dialog-label">Name<input id="dialog-input" autocomplete="off" maxlength="255"></label><div class="dialog-actions"><button id="dialog-cancel" type="button">Cancel</button><button id="dialog-submit" class="primary" type="submit">Save</button></div></form></dialog>
+  <dialog id="preview" aria-labelledby="preview-name">
+    <header class="preview-bar">
+      <button id="preview-close" aria-label="Close preview">×</button>
+      <strong id="preview-name"></strong><span id="preview-count"></span>
+      <button id="preview-zoom" hidden>Actual size</button>
+      <span id="pdf-controls" hidden><button id="pdf-prev" aria-label="Previous PDF page">−</button><span id="pdf-page"></span><button id="pdf-next" aria-label="Next PDF page">+</button></span>
+      <a id="preview-download" class="primary">Download</a>
+    </header>
+    <div class="preview-stage">
+      <p id="preview-status" role="status"></p>
+      <div id="preview-content"></div>
+    </div>
+    <nav class="preview-nav" aria-label="Preview navigation">
+      <button id="preview-prev" aria-label="Previous file">← Previous</button>
+      <span>Use ← → to browse · Esc to close</span>
+      <button id="preview-next" aria-label="Next file">Next →</button>
+    </nav>
+  </dialog>
   <noscript>This file manager needs JavaScript enabled to browse and upload files.</noscript>
 </body>
 </html>
