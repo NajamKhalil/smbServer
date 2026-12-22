@@ -121,28 +121,37 @@ function Add-TextBox($Parent, [int]$X, [int]$Y, [int]$Width, [string]$Text = '')
 }
 
 function Refresh-Shares {
+    $selectedName = if ($list.SelectedItems.Count) { [string]$list.SelectedItems[0].Tag } else { $null }
+    Sync-BrowserShares
     $list.Items.Clear()
     foreach ($share in @(Get-SmbShare | Where-Object { -not $_.Special } | Sort-Object Name)) {
         $item = New-Object System.Windows.Forms.ListViewItem($share.Name)
         $null = $item.SubItems.Add($share.Path)
-        $null = $item.SubItems.Add($(if ($share.Description -eq $script:ShareMarker) { 'This app' } else { 'Windows / other' }))
+        $rules = @(Get-SmbShareAccess -Name $share.Name)
+        $access = if (-not $rules.Count) { 'No allowed accounts' }
+            elseif (@($rules | Where-Object AccessControlType -eq 'Deny').Count) { 'Custom (see access)' }
+            elseif (@($rules | Select-Object -ExpandProperty AccessRight -Unique).Count -gt 1) { 'Mixed (see access)' }
+            elseif (@($rules | Where-Object { $_.AccessRight -in @('Change', 'Full') }).Count) { 'Read and write' }
+            else { 'Read only' }
+        $null = $item.SubItems.Add($access)
+        $null = $item.SubItems.Add($(if ($script:WebGrants.ContainsKey($share.Name)) { 'Enabled' } else { 'Off' }))
         $item.Tag = $share.Name
         $null = $list.Items.Add($item)
+        if ($share.Name -eq $selectedName) { $item.Selected = $true }
     }
     $profiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)
-    $network = ($profiles | ForEach-Object { "$($_.Name): $($_.NetworkCategory)" }) -join ' | '
-    if (-not $network) { $network = 'No connected network detected' }
-    $networkLabel.Text = $network
     $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } |
         Select-Object -ExpandProperty IPAddress)
     $addressLabel.Text = "PC: $env:COMPUTERNAME    IPv4: $($ips -join ', ')"
     $rule = Get-NetFirewallRule -Name $script:FirewallName -ErrorAction SilentlyContinue
-    $firewallLabel.Text = if ($rule -and $rule.Enabled -eq 'True') {
-        'App LAN firewall rule: enabled (Private networks, local subnet, TCP 445)'
-    } else { 'App LAN firewall rule: disabled / not configured' }
+    $ready = $rule -and $rule.Enabled -eq 'True' -and @($profiles | Where-Object NetworkCategory -eq 'Private').Count -gt 0
+    $networkLabel.Text = if ($ready) { 'LAN sharing is enabled on your private network' } else { 'LAN setup needed - connect to a private network, then enable LAN access' }
+    $networkLabel.ForeColor = if ($ready) { [Drawing.Color]::DarkGreen } else { [Drawing.Color]::DarkGoldenrod }
+    $enableLan.Visible = -not $ready
+    $emptyLabel.Visible = $list.Items.Count -eq 0
     $status.Text = "$($list.Items.Count) shared folder(s). Ready."
-    Sync-BrowserShares
+    Update-SelectionActions
 }
 
 function Get-SelectedShare {
@@ -166,7 +175,7 @@ function Enable-LanSharing {
         -Direction Inbound -Action Allow -Enabled True -Profile Private `
         -Protocol TCP -LocalPort 445 -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block | Out-Null
     Refresh-Shares
-    $status.Text = 'LAN access enabled. Create a share below.'
+    $status.Text = 'LAN access enabled. Choose Share folder to get started.'
 }
 
 . (Join-Path $PSScriptRoot 'BrowserAccess.ps1')
@@ -174,8 +183,8 @@ function Enable-LanSharing {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SMB Share Manager'
-$form.ClientSize = New-Object System.Drawing.Size(920, 790)
-$form.MinimumSize = New-Object System.Drawing.Size(936, 829)
+$form.ClientSize = New-Object System.Drawing.Size(920, 640)
+$form.MinimumSize = New-Object System.Drawing.Size(936, 679)
 $form.StartPosition = 'CenterScreen'
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
 $form.BackColor = [System.Drawing.Color]::FromArgb(245, 247, 250)
@@ -186,35 +195,39 @@ $header.SetBounds(0, 0, 920, 88)
 $header.Anchor = 'Top, Left, Right'
 $header.BackColor = [System.Drawing.Color]::FromArgb(25, 43, 68)
 $form.Controls.Add($header)
-$title = Add-Label $header 'SMB Share Manager' 24 14 850 34
+$title = Add-Label $header 'SMB Share Manager' 24 14 650 34
 $title.Font = New-Object System.Drawing.Font('Segoe UI', 20, [System.Drawing.FontStyle]::Bold)
 $title.ForeColor = [System.Drawing.Color]::White
-$subtitle = Add-Label $header 'Share folders with devices on your local network.' 26 53 850
+$subtitle = Add-Label $header 'Share folders with devices on your local network.' 26 53 650
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(202, 219, 237)
 
-$networkLabel = Add-Label $form '' 24 101 866 26
-$addressLabel = Add-Label $form '' 24 128 866
-$firewallLabel = Add-Label $form '' 24 154 866
-$null = Add-Button $form 'Enable LAN access' 24 184 170 { Invoke-UiAction { Enable-LanSharing } }
-$null = Add-Button $form 'Network settings' 204 184 160 {
-    Invoke-UiAction { Start-Process 'ms-settings:network-status' }
-}
-$null = Add-Button $form 'Disable app firewall rule' 374 184 215 {
-    Invoke-UiAction {
-        Set-NetFirewallRule -Name $script:FirewallName -Enabled False
-        Refresh-Shares
-        $status.Text = 'App firewall rule disabled. Other Windows firewall rules may still allow SMB.'
-    }
-}
-$null = Add-Button $form 'Browser access...' 599 184 180 {
-    Invoke-UiAction { Show-BrowserAccess }
-}
+$settingsMenu = New-Object Windows.Forms.ContextMenuStrip
+$null = $settingsMenu.Items.Add('Windows network settings', $null, { Invoke-UiAction { Start-Process 'ms-settings:network-status' } })
+$null = $settingsMenu.Items.Add('Browser settings and certificate', $null, { Invoke-UiAction { Show-BrowserAccess; Refresh-Shares } })
+$null = $settingsMenu.Items.Add('Disable app LAN firewall rule', $null, { Invoke-UiAction {
+    Set-NetFirewallRule -Name $script:FirewallName -Enabled False
+    Refresh-Shares
+} })
+$settingsButton = Add-Button $header 'Settings' 766 27 130 { $settingsMenu.Show($settingsButton, 0, $settingsButton.Height) }
+$settingsButton.Anchor = 'Top, Right'
+$networkLabel = Add-Label $form '' 24 104 670 26
+$addressLabel = Add-Label $form '' 24 134 670
+$enableLan = Add-Button $form 'Enable LAN access' 716 109 180 { Invoke-UiAction { Enable-LanSharing } }
+$enableLan.Anchor = 'Top, Right'
 
+function Show-ShareFolder {
+$shareDialog = New-Object Windows.Forms.Form
+$shareDialog.Text = 'Share a folder'
+$shareDialog.ClientSize = New-Object Drawing.Size(900, 375)
+$shareDialog.FormBorderStyle = 'FixedDialog'
+$shareDialog.MaximizeBox = $false
+$shareDialog.MinimizeBox = $false
+$shareDialog.StartPosition = 'CenterParent'
+$shareDialog.Font = $form.Font
 $create = New-Object System.Windows.Forms.GroupBox
-$create.Text = 'Create a shared folder'
-$create.SetBounds(24, 235, 872, 259)
-$create.Anchor = 'Top, Left, Right'
-$form.Controls.Add($create)
+$create.Text = 'Choose a folder and who can use it'
+$create.SetBounds(14, 14, 872, 290)
+$shareDialog.Controls.Add($create)
 $null = Add-Label $create 'Folder' 16 30 115
 $folderBox = Add-TextBox $create 140 28 590
 $null = Add-Button $create 'Browse...' 740 25 112 {
@@ -227,8 +240,14 @@ $null = Add-Button $create 'Browse...' 740 25 112 {
         }
     } finally { $dialog.Dispose() }
 }
-$null = Add-Label $create 'Share name' 16 72 115
+$nameLabel = Add-Label $create 'Share name' 16 72 115
 $nameBox = Add-TextBox $create 140 70 250
+$nameLabel.Visible = $nameBox.Visible = $false
+$advanced = New-Object Windows.Forms.CheckBox
+$advanced.Text = 'Edit share name'
+$advanced.SetBounds(16, 248, 220, 28)
+$create.Controls.Add($advanced)
+$advanced.Add_CheckedChanged({ $nameLabel.Visible = $nameBox.Visible = $advanced.Checked })
 $null = Add-Label $create 'Access' 416 72 70
 $accessBox = New-Object System.Windows.Forms.ComboBox
 $accessBox.SetBounds(490, 70, 240, 28)
@@ -238,13 +257,15 @@ $accessBox.SelectedIndex = 0
 $create.Controls.Add($accessBox)
 $null = Add-Label $create 'Windows account' 16 114 125
 $accountBox = Add-TextBox $create 140 112 590 ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
-$null = Add-Label $create 'Use PC\username or DOMAIN\username. Sign in remotely with that account and its password.' 140 147 710 26
-$null = Add-Label $create 'Existing folder permissions also apply. A Windows Hello PIN is not an SMB password.' 140 174 710 26
-$null = Add-Button $create 'Create share' 140 211 150 {
-    Invoke-UiAction {
+$null = Add-Label $create 'This account will use its Windows password to open the folder on other devices.' 140 150 710 26
+$shareError = Add-Label $shareDialog '' 20 309 640 55
+$shareError.ForeColor = [Drawing.Color]::Firebrick
+$createButton = Add-Button $create 'Share folder' 140 205 150 {
+    try {
+        $path = Get-ShareFolder $folderBox.Text
+        if (-not $nameBox.Text.Trim()) { $nameBox.Text = Split-Path $path -Leaf }
         $name = $nameBox.Text.Trim()
         if (-not (Test-ShareName $name)) { throw 'Use a share name of 1-80 characters without reserved symbols or a trailing $.' }
-        $path = Get-ShareFolder $folderBox.Text
         $sid = Get-AccountSid $accountBox.Text
         $account = $sid.Translate([System.Security.Principal.NTAccount]).Value
         if (Get-SmbShare -Name $name -ErrorAction SilentlyContinue) {
@@ -263,12 +284,11 @@ $null = Add-Button $create 'Create share' 140 211 150 {
         New-SmbShare @parameters | Out-Null
         Refresh-Shares
         $status.Text = "Shared: \\$env:COMPUTERNAME\$name"
-        [System.Windows.Forms.MessageBox]::Show($form,
-            "Share created:`r`n\\$env:COMPUTERNAME\$name`r`n`r`nEnable LAN access if needed. Connect using $account and its password.`r`nThe account must also have access in the folder's Security permissions.",
-            'Folder shared') | Out-Null
-    }
+        foreach ($row in $list.Items) { $row.Selected = [string]$row.Tag -eq $name }
+        $shareDialog.Close()
+    } catch { $shareError.Text = $_.Exception.Message }
 }
-$null = Add-Button $create 'Folder permissions...' 304 211 195 {
+$null = Add-Button $create 'Folder permissions...' 304 205 195 {
     Invoke-UiAction {
         $path = Get-ShareFolder $folderBox.Text
         # Shell namespace invocation handles spaces and special characters without a command string.
@@ -277,46 +297,127 @@ $null = Add-Button $create 'Folder permissions...' 304 211 195 {
         $status.Text = 'Use the Security tab to review folder permissions.'
     }
 }
-$null = Add-Button $create 'Username / password...' 513 211 220 {
+$null = Add-Button $create 'Choose / create account...' 513 205 220 {
     Invoke-UiAction { Show-SharingAccount }
 }
+$null = Add-Button $create 'Account help' 620 245 160 {
+    [Windows.Forms.MessageBox]::Show($shareDialog,
+        'Use PC\username or DOMAIN\username. Other devices need the Windows password, not a Windows Hello PIN. Existing folder permissions also apply.',
+        'Choosing an account') | Out-Null
+}
+$cancel = Add-Button $shareDialog 'Cancel' 756 324 120 { $shareDialog.Close() }
+$cancel.DialogResult = 'Cancel'
+$shareDialog.CancelButton = $cancel
+$shareDialog.AcceptButton = $createButton
+try { $null = $shareDialog.ShowDialog($form) } finally { $shareDialog.Dispose() }
+}
 
-$null = Add-Label $form 'Shared folders' 24 510 850 27
+function Show-ManageAccess {
+    $share = Get-SelectedShare
+    $accessDialog = New-Object Windows.Forms.Form
+    $accessDialog.Text = 'Manage access - ' + $share.Name
+    $accessDialog.ClientSize = New-Object Drawing.Size(720, 460)
+    $accessDialog.FormBorderStyle = 'FixedDialog'
+    $accessDialog.MaximizeBox = $false
+    $accessDialog.MinimizeBox = $false
+    $accessDialog.StartPosition = 'CenterParent'
+    $accessDialog.Font = $form.Font
+    $null = Add-Label $accessDialog 'Who can open this folder' 20 20 680
+    $accessDetails = Add-TextBox $accessDialog 20 52 680
+    $accessDetails.Multiline = $true
+    $accessDetails.ReadOnly = $true
+    $accessDetails.Height = 130
+    $accessDetails.ScrollBars = 'Vertical'
+    $accessDetails.Text = (Get-SmbShareAccess -Name $share.Name | ForEach-Object {
+        $right = switch ([string]$_.AccessRight) { 'Read' { 'Read only' }; 'Change' { 'Read and write' }; 'Full' { 'Full control' }; default { [string]$_.AccessRight } }
+        "$($_.AccountName) - $($_.AccessControlType): $right"
+    }) -join "`r`n"
+    # Account setup uses these controls in the calling dialog's scope.
+    $folderBox = New-Object Windows.Forms.TextBox
+    $folderBox.Text = $share.Path
+    $accountBox = Add-TextBox $accessDialog 20 218 410 ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    $null = Add-Label $accessDialog 'Account to add or update' 20 190 400
+    $accessBox = New-Object Windows.Forms.ComboBox
+    $accessBox.SetBounds(450, 218, 250, 28)
+    $accessBox.DropDownStyle = 'DropDownList'
+    $accessBox.Items.AddRange(@('Read only', 'Read and write'))
+    $accessBox.SelectedIndex = 0
+    $accessDialog.Controls.Add($accessBox)
+    $null = Add-Button $accessDialog 'Set up account access...' 20 258 250 {
+        Show-SharingAccount -ForShare
+        $accessDetails.Text = (Get-SmbShareAccess -Name $share.Name | ForEach-Object {
+            "$($_.AccountName) - $($_.AccessControlType): $($_.AccessRight)"
+        }) -join "`r`n"
+    }
+    $null = Add-Button $accessDialog 'Windows folder permissions...' 290 258 285 { Invoke-UiAction {
+        $shell = New-Object -ComObject Shell.Application
+        $shell.Namespace($share.Path).Self.InvokeVerb('properties')
+    } }
+    $browserEnabled = New-Object Windows.Forms.CheckBox
+    $browserEnabled.Text = 'Allow browser access to this folder'
+    $browserEnabled.SetBounds(20, 308, 650, 28)
+    $browserEnabled.Checked = $script:WebGrants.ContainsKey($share.Name)
+    $accessDialog.Controls.Add($browserEnabled)
+    $null = Add-Label $accessDialog 'Uses the same accounts above. Windows folder permissions also apply.' 20 342 680
+    $accessError = Add-Label $accessDialog '' 20 375 440 65
+    $accessError.ForeColor = [Drawing.Color]::Firebrick
+    $saveAccess = Add-Button $accessDialog 'Save' 470 400 110 {
+        try {
+            Set-ShareBrowserAccess $share.Name $browserEnabled.Checked
+            Refresh-Shares
+            $accessDialog.Close()
+        } catch { $accessError.Text = $_.Exception.Message }
+    }
+    $closeAccess = Add-Button $accessDialog 'Close' 590 400 110 { $accessDialog.Close() }
+    $closeAccess.DialogResult = 'Cancel'
+    $accessDialog.CancelButton = $closeAccess
+    try { $null = $accessDialog.ShowDialog($form) }
+    finally { $folderBox.Dispose(); $accessDialog.Dispose() }
+}
+
+$null = Add-Label $form 'Shared folders' 24 192 400 27
+$shareButton = Add-Button $form '+ Share folder' 716 182 180 { Show-ShareFolder }
+$shareButton.Anchor = 'Top, Right'
+$shareButton.FlatStyle = 'Flat'
+$shareButton.BackColor = [Drawing.Color]::FromArgb(23, 92, 211)
+$shareButton.ForeColor = [Drawing.Color]::White
+$refreshButton = Add-Button $form 'Refresh' 596 182 110 { Invoke-UiAction { Refresh-Shares } }
+$refreshButton.Anchor = 'Top, Right'
 $list = New-Object System.Windows.Forms.ListView
-$list.SetBounds(24, 540, 872, 156)
+$list.SetBounds(24, 230, 872, 310)
 $list.Anchor = 'Top, Bottom, Left, Right'
 $list.View = 'Details'
 $list.FullRowSelect = $true
 $list.MultiSelect = $false
 $list.HideSelection = $false
-$list.GridLines = $true
-$null = $list.Columns.Add('Share name', 185)
-$null = $list.Columns.Add('Local folder', 505)
-$null = $list.Columns.Add('Created by', 155)
+$list.GridLines = $false
+$null = $list.Columns.Add('Folder', 185)
+$null = $list.Columns.Add('Location on this PC', 390)
+$null = $list.Columns.Add('Access', 170)
+$null = $list.Columns.Add('Browser', 100)
 $form.Controls.Add($list)
+$emptyLabel = Add-Label $list 'No shared folders yet. Choose + Share folder to get started.' 30 65 760 40
+$emptyLabel.ForeColor = [Drawing.Color]::SlateGray
 
 $buttons = @()
-$buttons += Add-Button $form 'Refresh' 24 708 100 { Invoke-UiAction { Refresh-Shares } }
-$buttons += Add-Button $form 'Copy network path' 134 708 170 {
+$openFolder = Add-Button $form 'Open folder' 24 554 140 { Invoke-UiAction { Start-Process explorer.exe -ArgumentList ('"{0}"' -f (Get-SelectedShare).Path) } }
+$copyMenu = New-Object Windows.Forms.ContextMenuStrip
+$null = $copyMenu.Items.Add('Windows network path', $null, {
     Invoke-UiAction {
         $share = Get-SelectedShare
         $path = "\\$env:COMPUTERNAME\$($share.Name)"
         [System.Windows.Forms.Clipboard]::SetText($path)
         $status.Text = "Copied $path"
     }
-}
-$buttons += Add-Button $form 'Access details' 314 708 140 {
-    Invoke-UiAction {
-        $share = Get-SelectedShare
-        $entries = (Get-SmbShareAccess -Name $share.Name | ForEach-Object {
-            "$($_.AccountName): $($_.AccessControlType) $($_.AccessRight)"
-        }) -join "`r`n"
-        [System.Windows.Forms.MessageBox]::Show($form,
-            "\\$env:COMPUTERNAME\$($share.Name)`r`n$($share.Path)`r`n`r`n$entries`r`n`r`nSMB encryption required: $($share.EncryptData)`r`nFolder Security permissions also apply.",
-            'Share access') | Out-Null
-    }
-}
-$buttons += Add-Button $form 'Stop sharing' 464 708 140 {
+})
+$browserCopy = $copyMenu.Items.Add('Browser link', $null, { Invoke-UiAction {
+    [Windows.Forms.Clipboard]::SetText((Get-BrowserUrl (Get-SelectedShare).Name))
+    $status.Text = 'Browser link copied.'
+} })
+$copyButton = Add-Button $form 'Copy link...' 174 554 140 { $copyMenu.Show($copyButton, 0, $copyButton.Height) }
+$manageButton = Add-Button $form 'Manage access' 324 554 160 { Invoke-UiAction { Show-ManageAccess } }
+$moreMenu = New-Object Windows.Forms.ContextMenuStrip
+$null = $moreMenu.Items.Add('Stop sharing (keep files)', $null, {
     Invoke-UiAction {
         $share = Get-SelectedShare
         $answer = [System.Windows.Forms.MessageBox]::Show($form,
@@ -335,14 +436,24 @@ $buttons += Add-Button $form 'Stop sharing' 464 708 140 {
             $status.Text = "Stopped sharing '$($share.Name)'. Files kept."
         }
     }
-}
-$buttons += Add-Button $form 'How to connect' 614 708 160 {
+})
+$moreButton = Add-Button $form 'More...' 494 554 100 { $moreMenu.Show($moreButton, 0, $moreButton.Height) }
+$buttons = @($openFolder, $copyButton, $manageButton, $moreButton)
+$helpButton = Add-Button $form 'How to connect' 716 554 180 {
     [System.Windows.Forms.MessageBox]::Show($form,
         "1. Connect both devices to the same trusted LAN.`r`n2. Set this PC's network to Private and click Enable LAN access.`r`n3. Create a share and copy its network path.`r`n4. On Windows, paste the path in File Explorer.`r`n   On macOS: Finder > Go > Connect to Server > smb://$env:COMPUTERNAME/ShareName`r`n   On phones: use a file manager with SMB 3 support.`r`n5. Enter the allowed Windows account and its password (not a PIN).`r`n`r`nIf the PC name does not resolve, replace it with the IPv4 address shown above. This PC must be awake. Windows may limit simultaneous connections.",
         'Connect from another device') | Out-Null
 }
 foreach ($button in $buttons) { $button.Anchor = 'Bottom, Left' }
-$status = Add-Label $form 'Ready.' 24 755 872 26
+$helpButton.Anchor = 'Bottom, Right'
+function Update-SelectionActions {
+    foreach ($button in $buttons) { $button.Enabled = $list.SelectedItems.Count -gt 0 }
+    $browserCopy.Enabled = $list.SelectedItems.Count -gt 0 -and $script:WebGrants.ContainsKey([string]$list.SelectedItems[0].Tag)
+}
+$list.Add_SelectedIndexChanged({ Update-SelectionActions })
+$list.Add_DoubleClick({ if ($openFolder.Enabled) { $openFolder.PerformClick() } })
+Update-SelectionActions
+$status = Add-Label $form 'Choose Share folder to get started.' 24 606 872 26
 $status.Anchor = 'Bottom, Left, Right'
 $status.ForeColor = [System.Drawing.Color]::FromArgb(45, 87, 120)
 $tray = New-Object System.Windows.Forms.NotifyIcon
@@ -396,6 +507,7 @@ $form.Add_Shown({
     if ($StartMinimized) { $form.Hide() }
     Invoke-UiAction { Refresh-Shares }
     Invoke-UiAction { Initialize-BrowserAccess }
+    Invoke-UiAction { Refresh-Shares }
 })
 $webTimer = New-Object Windows.Forms.Timer
 $webTimer.Interval = 30000
@@ -417,6 +529,9 @@ finally {
     $tray.Visible = $false
     $tray.Dispose()
     $trayMenu.Dispose()
+    $settingsMenu.Dispose()
+    $copyMenu.Dispose()
+    $moreMenu.Dispose()
     $form.Dispose()
     $script:InstanceMutex.ReleaseMutex()
     $script:InstanceMutex.Dispose()

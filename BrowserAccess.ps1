@@ -118,6 +118,40 @@ function Get-BrowserIpUrl([string]$Name) {
     return "https://${ip}:$($script:WebPort)"
 }
 
+function Set-ShareBrowserAccess([string]$Name, [bool]$Enabled) {
+    if ($Enabled -eq $script:WebGrants.ContainsKey($Name)) { return }
+    if ($Enabled) {
+        if (-not @(Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Private').Count) {
+            throw 'Set your trusted LAN to Private first.'
+        }
+        $share = Get-SmbShare -Name $Name
+        $null = [WebFolderServer]::Resolve($share.Path, [string[]]@())
+        $entry = New-Object BrowserGrant
+        $entry.Name = $Name
+        $entry.Root = $share.Path
+        $script:WebGrants[$Name] = $entry
+        try {
+            Sync-BrowserShares
+            if (Get-NetFirewallRule -Name $script:WebFirewall -ErrorAction SilentlyContinue) {
+                Remove-NetFirewallRule -Name $script:WebFirewall
+            }
+            New-NetFirewallRule -Name $script:WebFirewall -DisplayName 'SMB Share Manager - Browser Private LAN' `
+                -Direction Inbound -Action Allow -Profile Private -Protocol TCP -LocalPort $script:WebPort `
+                -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block | Out-Null
+            Save-BrowserConfig
+        } catch {
+            $script:WebGrants.Remove($Name)
+            Sync-BrowserShares
+            throw
+        }
+    } else {
+        $entry = $script:WebGrants[$Name]
+        $script:WebGrants.Remove($Name)
+        try { Sync-BrowserShares; Save-BrowserConfig }
+        catch { $script:WebGrants[$Name] = $entry; Sync-BrowserShares; throw }
+    }
+}
+
 function Show-BrowserAccess {
     $dialog = New-Object Windows.Forms.Form
     $dialog.Text = 'Browser access'
@@ -150,25 +184,7 @@ function Show-BrowserAccess {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Create an SMB share first.' }
             $name = [string]$choices.SelectedItem
-            if (-not @(Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Private').Count) {
-                throw 'Set your trusted LAN to Private first.'
-            }
-            $share = Get-SmbShare -Name $name
-            if (-not $script:WebGrants.ContainsKey($name)) {
-                $null = [WebFolderServer]::Resolve($share.Path, [string[]]@())
-                $entry = New-Object BrowserGrant
-                $entry.Name = $name
-                $entry.Root = $share.Path
-                $script:WebGrants[$name] = $entry
-            }
-            Sync-BrowserShares
-            if (Get-NetFirewallRule -Name $script:WebFirewall -ErrorAction SilentlyContinue) {
-                Remove-NetFirewallRule -Name $script:WebFirewall
-            }
-            New-NetFirewallRule -Name $script:WebFirewall -DisplayName 'SMB Share Manager - Browser Private LAN' `
-                -Direction Inbound -Action Allow -Profile Private -Protocol TCP -LocalPort $script:WebPort `
-                -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block | Out-Null
-            Save-BrowserConfig
+            Set-ShareBrowserAccess $name $true
             $urlBox.Text = Get-BrowserUrl $name
             [Windows.Forms.Clipboard]::SetText($urlBox.Text)
             $status.Text = 'Browser link copied. Sign in with the SMB account and its password.'
@@ -187,9 +203,7 @@ function Show-BrowserAccess {
     $null = Add-Button $dialog 'Disable folder' 320 225 170 {
         Invoke-UiAction {
             if (-not $choices.SelectedItem) { throw 'Select a folder first.' }
-            $script:WebGrants.Remove([string]$choices.SelectedItem)
-            Sync-BrowserShares
-            Save-BrowserConfig
+            Set-ShareBrowserAccess ([string]$choices.SelectedItem) $false
             $urlBox.Text = 'Browser access disabled for this folder.'
         }
     }
@@ -216,4 +230,3 @@ function Initialize-BrowserAccess {
     }
     Sync-BrowserShares
 }
-

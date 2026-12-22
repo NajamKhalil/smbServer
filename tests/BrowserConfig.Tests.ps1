@@ -28,6 +28,29 @@ try {
         if ($_.Exception.Message -eq 'Invalid saved browser configuration.') { $rejected = $true } else { throw }
     }
     if (-not $rejected) { throw 'Invalid grant was accepted' }
+    # Exercise the per-folder browser switch without touching firewall or disk.
+    function Get-NetConnectionProfile { [pscustomobject]@{ NetworkCategory = 'Private' } }
+    function Get-SmbShare { [pscustomobject]@{ Path = $PSScriptRoot } }
+    function Get-NetFirewallRule {}
+    function New-NetFirewallRule {}
+    function Save-BrowserConfig { if ($script:FailSave) { throw 'Simulated save failure' } }
+    $script:WebGrants = @{}
+    $script:FailSave = $false
+    Set-ShareBrowserAccess 'Test' $true
+    if (-not $script:WebGrants.ContainsKey('Test')) { throw 'Browser enable failed' }
+    $script:FailSave = $true
+    try { Set-ShareBrowserAccess 'Test' $false } catch {
+        if ($_.Exception.Message -ne 'Simulated save failure') { throw }
+    }
+    if (-not $script:WebGrants.ContainsKey('Test')) { throw 'Failed disable lost the previous grant' }
+    $script:FailSave = $false
+    Set-ShareBrowserAccess 'Test' $false
+    if ($script:WebGrants.Count) { throw 'Browser disable failed' }
+    $script:FailSave = $true
+    try { Set-ShareBrowserAccess 'Test' $true } catch {
+        if ($_.Exception.Message -ne 'Simulated save failure') { throw }
+    }
+    if ($script:WebGrants.Count) { throw 'Failed enable left a browser grant' }
     Write-Host 'Browser configuration regression checks passed.'
 } finally {
     Remove-Item -LiteralPath $script:WebConfig -ErrorAction SilentlyContinue

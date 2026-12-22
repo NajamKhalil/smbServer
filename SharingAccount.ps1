@@ -1,4 +1,4 @@
-function Show-SharingAccount {
+function Show-SharingAccount([switch]$ForShare) {
     $dialog = New-Object Windows.Forms.Form
     $dialog.Text = 'SMB username and password'
     $dialog.ClientSize = New-Object Drawing.Size(690, 460)
@@ -32,14 +32,17 @@ function Show-SharingAccount {
     })
     $grantFolder = New-Object Windows.Forms.CheckBox
     $grantFolder.SetBounds(20, 230, 650, 28)
-    $grantFolder.Text = 'Grant this account folder permissions for the folder in the main window'
+    $grantFolder.Text = 'Grant this account access to this folder in Windows'
     $grantFolder.Checked = $true
     $dialog.Controls.Add($grantFolder)
     $existingShare = New-Object Windows.Forms.CheckBox
     $existingShare.SetBounds(20, 265, 650, 28)
-    $existingShare.Text = 'Also grant access to the existing share selected in the main window'
+    $existingShare.Text = 'Also grant access to this shared folder'
+    $existingShare.Checked = [bool]$ForShare
+    $existingShare.Visible = [bool]$ForShare
+    $existingShare.Enabled = $false
     $dialog.Controls.Add($existingShare)
-    $null = Add-Label $dialog 'Uses the main window''s Read only / Read and write setting. Existing accounts' 20 310 650
+    $null = Add-Label $dialog 'Uses the Read only / Read and write setting you selected. Existing accounts' 20 310 650
     $null = Add-Label $dialog 'are verified, not reset. Passwords are never saved in app settings.' 20 334 650
     $null = Add-Button $dialog 'Apply account' 165 385 170 {
         Invoke-UiAction {
@@ -92,7 +95,7 @@ function Show-SharingAccount {
             $password.Clear()
             $confirmation.Clear()
             $status.Text = if ($selectedShare) { "Account access granted to '$($selectedShare.Name)'." } else {
-                "Account ready: $account. Click Create share to use it."
+                "Account ready: $account. Choose Share folder to use it."
             }
             $dialog.Close()
         }

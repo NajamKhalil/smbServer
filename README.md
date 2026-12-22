@@ -131,10 +131,18 @@ startup is configured for that administrator's account.
 
 1. In Windows Settings, set your trusted home network to **Private**.
 2. In the app, click **Enable LAN access**.
-3. **Browse** to a local folder and enter a share name, such as `Photos`.
+3. Click **+ Share folder**, then **Browse** to a local folder. Its name is filled in
+   automatically; select **Edit share name** if you want a different name.
 4. Enter the allowed Windows account, such as `MY-PC\alex`.
-5. Select **Read only** or **Read and write**, then click **Create share**.
-6. Select the new share and click **Copy network path**.
+5. Select **Read only** or **Read and write**, then click **Share folder**.
+6. Select the new share and choose **Copy link... > Windows network path**.
+
+The main window lists each folder's location, share access summary, and browser
+status. **Manage access** shows the individual accounts and lets you enable
+browser access for that folder. **Copy link... > Browser link** becomes available
+when browser access is enabled. Network controls and browser certificate export
+are under **Settings**. **More... > Stop sharing (keep files)** removes a share
+without deleting the folder. Refresh keeps your current selection.
 
 Share permissions and the folder's existing **Security (NTFS) permissions**
 both apply. Use **Folder permissions...** to open Windows properties if the
@@ -142,18 +150,18 @@ account needs filesystem access.
 
 ## Set a username and password
 
-1. Choose a folder and select **Read only** or **Read and write** in the main window.
-2. Click **Username / password...**.
+1. Open **+ Share folder**, choose a folder and select **Read only** or **Read and write**.
+2. Click **Choose / create account...**.
 3. Select **Create a new local sharing account**, enter a username, password, and
    password confirmation. Alternatively, choose **Use existing Windows account**
    and enter that account's current credentials.
-4. Leave **Grant this account folder permissions** checked to grant the matching
+4. Leave **Grant this account access to this folder in Windows** checked to grant the matching
    read/modify NTFS permissions. Click **Apply account**.
-5. Click **Create share**. On another device, sign in as `MY-PC\username` with
+5. Click **Share folder**. On another device, sign in as `MY-PC\username` with
    the password you entered.
 
-To grant access to an existing share, select it in the main window first, then
-check **Also grant access to the existing share selected in the main window**.
+To grant access to an existing share, select it and open **Manage access**.
+Choose the account and access level, then click **Set up account access...**.
 This adds access for the account; it does not remove other allowed accounts.
 
 New accounts are standard Windows users, not administrators. Windows password
@@ -293,7 +301,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.6.0.exe
+dist/SMB-Share-Manager-Setup-1.7.0.exe
 dist/SHA256SUMS.txt
 ```
 
