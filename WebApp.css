@@ -41,6 +41,11 @@ svg{width:20px;height:20px;display:block;flex:none;fill:none;stroke:currentColor
 .search input::placeholder{color:var(--muted)}
 .search kbd{color:var(--muted);border:1px solid #626468;padding:0 6px;border-radius:4px}
 .identity{margin-left:auto;gap:20px}
+.all-apps{display:flex;align-items:center;gap:9px;white-space:nowrap;padding:10px;border-radius:20px}
+.all-apps:hover{background:var(--hover)}
+.all-apps svg{stroke-width:3.5}
+@media(max-width:960px){.all-apps span:last-child{display:none}.identity{gap:6px}}
+@media(max-width:380px){.brand{max-width:150px}}
 .connection{font-size:12px;color:var(--muted)}
 .connection i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#48d59a;margin-right:7px}
 .sidebar{position:fixed;inset:64px auto 0 0;width:238px;padding:8px 12px 18px 8px;display:flex;flex-direction:column;overflow:auto}
@@ -157,3 +162,45 @@ dialog{background:var(--surface);border:0;border-radius:18px;box-shadow:0 20px 8
 .recent-remove,#recent-close{padding:8px 12px;border-radius:50%;font-size:20px;color:var(--muted)}
 #recent-clear{margin-top:12px;padding:9px;color:var(--blue);border-radius:9px}
 #recents button:hover{background:var(--hover)}
+
+/* App launcher */
+.launcher{background:#121315;min-height:100vh}
+.launcher header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:22px 4vw;border-bottom:1px solid #ffffff12}
+.launcher .brand{width:auto;max-width:none;font-size:18px;font-weight:600}
+.launcher svg{stroke:none}
+.launcher .brand svg{width:30px;height:30px}
+.launcher .connection{display:block;font-size:13px}
+.launcher main{width:min(1020px,90%);margin:0 auto;padding:clamp(48px,12vh,150px) 0;min-height:0}
+.launcher h1{font-weight:500;letter-spacing:-1.4px;font-size:clamp(32px,4vw,44px);margin:0 0 32px}
+.launcher nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.app-card{padding:10px 10px 24px;border:1px solid #ffffff12;background:#1e2023;border-radius:24px;transition:background .16s,border-color .16s}
+.app-card:hover,.app-card:focus-visible{background:#272a2e;border-color:#ffffff38}
+.app-art{display:grid;place-items:center;border-radius:16px;aspect-ratio:1.65}
+.drive .app-art{background:linear-gradient(140deg,#203658,#192540)}
+.photos .app-art{background:linear-gradient(140deg,#193e3c,#142e2d)}
+.tube .app-art{background:linear-gradient(140deg,#502736,#351f29)}
+.app-art svg{width:53%;height:auto;filter:drop-shadow(0 10px 12px #0003)}
+.app-name{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:20px 12px 0}
+.app-name h2{font-size:22px;font-weight:600;letter-spacing:-.5px;margin:0}
+.app-name span{color:var(--blue);font-size:25px;line-height:1}
+.app-name small{background:#ffffff0d;border-radius:20px;padding:5px 10px;color:#c1c5cc;font-size:12px}
+.app-card p{color:var(--muted);margin:7px 12px 0}
+.placeholder{text-align:center}
+.placeholder .app-art{width:260px;margin:auto}
+.placeholder h1{margin:8px 0}
+.placeholder p{margin:0 0 34px;color:var(--muted);font-size:18px}
+.placeholder a{display:inline-block;background:var(--blue);color:#11294f;padding:12px 20px;border-radius:24px;font-weight:600}
+@media(max-width:850px){
+  .launcher main{width:min(540px,92%);padding:36px 0}
+  .launcher h1{margin-bottom:22px}
+  .launcher nav{grid-template-columns:1fr;gap:14px}
+  .app-card{display:grid;grid-template-columns:26% 1fr;align-items:center;padding:10px 8px 10px 10px;border-radius:18px}
+  .app-art{grid-row:1/3;aspect-ratio:1}
+  .app-art svg{width:85%}
+  .app-name{align-self:end;margin:0 6px 0 12px;flex-wrap:wrap}
+  .app-name h2{font-size:18px}
+  .app-name small{font-size:11px;padding:4px 7px}
+  .app-card p{align-self:start;margin:5px 6px 0 12px;font-size:13px}
+  .placeholder .app-art{width:170px}
+}
+@media(max-width:420px){.launcher .connection{display:none}}

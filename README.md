@@ -216,10 +216,14 @@ No SMB client is needed on the other device:
 5. Open the copied link in a browser on the LAN and sign in with the same Windows
    account and password used for SMB access.
 
-The URL looks like `https://192.168.1.20:8443/<folder-access-token>/`. It opens a
-mobile-friendly folder listing; click subfolders to browse or files to download.
-The token is part of the link—opening the bare IP address does not list shares.
-You can replace the IP with the PC hostname if your network resolves it.
+Open `https://192.168.1.20:8443/` to see the app launcher. Replace the example IP
+with your PC's address or hostname. **MyDrive** (`/Mydrive`) lists the shares
+available to your account. Use **All apps** to return to the launcher.
+**MyPhotos** (`/MyPhotos`) and **MyTube** (`/MyTube`) are placeholders.
+
+Existing direct links such as `https://192.168.1.20:8443/Projects/` still open
+the shared folder. Keep the trailing slash on share links, especially if the
+share has the same name as an app.
 
 **A link alone grants no access.** Windows validates the same SMB username and
 password on each request. The browser server impersonates that user when reading
@@ -319,7 +323,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.10.0.exe
+dist/SMB-Share-Manager-Setup-1.11.0.exe
 dist/SHA256SUMS.txt
 ```
 

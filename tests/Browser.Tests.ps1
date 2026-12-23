@@ -141,7 +141,15 @@ try {
         $account += 'Missing'
         Assert ((Request '/').Status -eq 401) 'Invalid credentials were accepted.'
     } finally { $account = $validAccount }
-    $index = Request '/?list=1'
+    $launcher = Request '/'
+    foreach ($app in @('/Mydrive', '/MyPhotos', '/MyTube')) {
+        Assert ($launcher.Body.Contains('href="' + $app + '"')) "Launcher missing $app."
+        Assert ((Request $app).Status -eq 200) "App route failed: $app"
+    }
+    Assert ((Request '/Mydrive').Body.Contains('WebApp.js')) 'Drive did not load the file browser.'
+    Assert ((Request '/?asset=Launcher.js').Status -eq 200) 'Launcher script missing.'
+    Assert ((Request '/?list=1').Body.Contains($grant.Name)) 'Legacy share list unavailable.'
+    $index = Request '/Mydrive?list=1'
     Assert ($index.Status -eq 200 -and $index.Body.Contains($grant.Name)) 'Missing share on home page.'
     Assert ((($index.Body | ConvertFrom-Json).entries[0].url) -eq $shareUrl) 'Share URL was not encoded.'
     Assert ((Request '/?asset=PdfRenderer.mjs').Headers['Content-Type'].StartsWith('text/javascript')) 'PDF renderer missing.'

@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>LAN Drive · SMB Share Manager</title>
+  <title>MyDrive · SMB Share Manager</title>
   <link rel="stylesheet" href="/?asset=WebApp.css">
   <script src="/?asset=WebApp.js" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="LAN Drive home"><span class="brand-icon">L</span><span>LAN Drive</span></a>
+    <a class="brand" href="/Mydrive" aria-label="MyDrive home"><span class="brand-icon"><span data-icon="folder"></span></span><span>MyDrive</span></a>
     <label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="Search this folder" aria-label="Search this folder"><kbd>/</kbd></label>
-    <div class="identity"><span class="connection"><i></i> Local network</span><span id="avatar" class="avatar" title="Signed-in Windows account">U</span></div>
+    <div class="identity"><a class="all-apps" href="/" aria-label="All apps" title="All apps"><span data-icon="apps"></span><span>All apps</span></a><span id="avatar" class="avatar" title="Signed-in Windows account">U</span></div>
   </header>
   <aside class="sidebar">
     <button id="upload" class="new-button" disabled><span data-icon="upload"></span> Upload files</button>

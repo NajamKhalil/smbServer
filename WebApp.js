@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const driveHome = '/Mydrive';
 const paths = {
+  apps: 'M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01',
   more: 'M12 5h.01M12 12h.01M12 19h.01',
   close: 'M6 6l12 12M6 18L18 6',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
@@ -310,7 +312,7 @@ function render() {
 function breadcrumbs() {
   const root = $('breadcrumbs'); root.replaceChildren();
   root.hidden = !data.share;
-  const button = text('button','Shared folders'); button.addEventListener('click', () => navigate('/')); root.append(button);
+  const button = text('button','Shared folders'); button.addEventListener('click', () => navigate(driveHome)); root.append(button);
   const parts = data.path.split('/').filter(Boolean); let url = '/';
   parts.forEach((part, index) => {
     root.append(text('span','›')); url += part + '/';
@@ -330,7 +332,7 @@ async function load(path, reopen = null) {
     const response = await fetch(path + '?list=1', {credentials:'same-origin', cache:'no-store'});
     const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not open folder.');
     if (id !== requestId) return;
-    data = result; $('title').textContent = data.name; document.title = data.name + ' · LAN Drive';
+    data = result; $('title').textContent = data.name; document.title = data.name + ' · MyDrive';
     loadFavourites(data.user);
     if (!reopen && data.share) remember({name:data.name, url:data.path, directory:true}, data.user);
     $('user').textContent = data.user; $('avatar').textContent = data.user.split('\\').pop().charAt(0).toUpperCase(); $('avatar').title = data.user;
@@ -592,8 +594,11 @@ $('delete').addEventListener('click', async () => {
   if (yes) mutate('delete',item.name);
 });
 $('download').addEventListener('click', () => { if (selected) downloadItem(selected); });
-$('home').addEventListener('click', () => navigate('/'));
-document.querySelector('.brand').addEventListener('click', e => { e.preventDefault(); navigate('/'); });
+$('home').addEventListener('click', () => navigate(driveHome));
+document.querySelector('.brand').addEventListener('click', e => { e.preventDefault(); navigate(driveHome); });
+document.querySelector('.all-apps').addEventListener('click', e => {
+  if (busy) { e.preventDefault(); notify('Wait for the current operation to finish.'); }
+});
 $('refresh').addEventListener('click', () => { if (!busy) load(location.pathname); });
 $('search').addEventListener('input', () => { selected = null; render(); });
 $('sort').addEventListener('change', render);

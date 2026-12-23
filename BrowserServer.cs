@@ -825,7 +825,7 @@ public sealed class WebFolderServer : IDisposable
 
     public void LoadAssets(string directory)
     {
-        foreach (string name in new[] { "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs" })
+        foreach (string name in new[] { "Launcher.html", "Launcher.js", "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs" })
             assets[name] = File.ReadAllBytes(Path.Combine(directory, name));
         MediaTools.SetAppDirectory(directory);
     }
@@ -1149,14 +1149,27 @@ public sealed class WebFolderServer : IDisposable
             {
                 if (method == "POST") { Reply(context, 405, "Choose a folder", "Changes require a shared folder."); return; }
                 string asset = context.Request.QueryString["asset"];
-                if (asset == "WebApp.css" || asset == "WebApp.js" || asset == "PdfRenderer.mjs" || asset == "PdfWorker.mjs") { Asset(context, asset); return; }
-                ShowShares(context);
+                if (asset == "Launcher.js" || asset == "WebApp.css" || asset == "WebApp.js" || asset == "PdfRenderer.mjs" || asset == "PdfWorker.mjs") { Asset(context, asset); return; }
+                if (context.Request.QueryString["list"] == "1") ShowShares(context);
+                else Asset(context, "Launcher.html");
                 return;
             }
             string[] route = raw.Split('/');
             BrowserGrant grant = null;
             if (route.Length >= 2)
                 lock (sync) grants.TryGetValue(Uri.UnescapeDataString(route[1]), out grant);
+            // Published share URLs end in '/'. Preserve those even for shares named after apps.
+            if (route.Length == 2 || (grant == null && route.Length == 3 && route[2] == ""))
+            {
+                string app = route[1].ToLowerInvariant();
+                if (app == "mydrive" || app == "myphotos" || app == "mytube")
+                {
+                    if (method == "POST") Reply(context, 405, "Choose a folder", "Changes require a shared folder.");
+                    else if (app == "mydrive") ShowShares(context);
+                    else Asset(context, "Launcher.html");
+                    return;
+                }
+            }
             if (grant == null)
             {
                 Reply(context, 404, "Link not found", "Ask the PC owner for a browser access link.");

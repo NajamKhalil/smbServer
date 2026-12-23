@@ -127,6 +127,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         request = urlsplit(self.path)
         args = parse_qs(request.query)
+        drive = request.path.rstrip("/").lower() == "/mydrive"
+        if drive:
+            request = request._replace(path="/")
         if request.path == "/__stop":
             self.reply(200, {})
             threading.Thread(target=self.server.shutdown).start()
@@ -134,10 +137,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, (ROOT / "tests" / "WebPreview.Tests.js").read_bytes(), "text/javascript")
         elif "asset" in args:
             name = args["asset"][0]
-            if name not in ("WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs"):
+            if name not in ("Launcher.js", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs"):
                 return self.reply(404, {})
             self.reply(200, (ROOT / name).read_bytes(),
                        "text/css" if name.endswith(".css") else "text/javascript")
+        elif request.path.rstrip("/").lower() in ("/myphotos", "/mytube") or (not drive and request.path == "/" and "list" not in args):
+            self.reply(200, (ROOT / "Launcher.html").read_bytes(), "text/html; charset=utf-8")
         elif request.path in files and "media" in args:
             media = args["media"][0]
             convertible = request.path.endswith((".avi", ".wma"))
