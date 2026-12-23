@@ -7,7 +7,15 @@ const $ = id => document.getElementById(id);
 const driveHome = '/Mydrive';
 const photosApp = location.pathname.toLowerCase() === '/myphotos';
 const tubeApp = location.pathname.toLowerCase() === '/mytube';
+const musicApp = location.pathname.toLowerCase() === '/mymusic';
 const paths = {
+  add: 'M12 4v16M4 12h16',
+  music: 'M9 17V5l12-3v12M9 9l12-3M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 14a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0',
+  shuffle: 'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3',
+  heart: 'M12 21 3.5 12A5.6 5.6 0 0 1 12 5a5.6 5.6 0 0 1 8.5 7Z',
+  previous: 'M6 5v14m12-14L8 12l10 7Z',
+  next: 'M18 5v14M6 5l10 7-10 7Z',
+  repeat: 'M3 11V9a4 4 0 0 1 4-4h13m-3-3 3 3-3 3M21 13v2a4 4 0 0 1-4 4H4m3 3-3-3 3-3',
   play: 'M8 5v14l12-7Z',
   photo: 'M3 4h18v16H3zM3 16l5-5 4 4 4-5 5 6M15 8h.01',
   apps: 'M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01',
@@ -357,7 +365,7 @@ $('drop-zone').addEventListener('click', e => {
   if (!e.target.closest('.file-row,button,select,.toolbar')) clearSelection();
 });
 document.addEventListener('keydown', e => {
-  if (photosApp || tubeApp) return;
+  if (photosApp || tubeApp || musicApp) return;
   if (e.defaultPrevented || e.altKey || e.target.closest('input,textarea,select,dialog') || document.querySelector('dialog[open]')) return;
   if (e.ctrlKey || e.metaKey) {
     if (e.key.toLowerCase() === 'a' && visibleEntries.length && !busy && !loading && !marquee) {
@@ -401,7 +409,7 @@ function render() {
     row.classList.toggle('is-selected', selection.has(item));
     const filename = text('button', '', 'filename');
     filename.setAttribute('aria-pressed', selection.has(item));
-    const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : ['video','audio'].includes(previewKind(item)) ? previewKind(item) : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
+    const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : ['video','audio'].includes(previewKind(item)) ? previewKind(item) : /\.(txt|pdf|docx?|xlsx?|pptx?|csv|md)$/i.test(item.name) ? 'document' : '';
     const fileIcon = text('span', '', 'file-icon ' + category); fileIcon.append(icon(item.directory ? 'folder' : 'file'));
     const name = text('span', item.name, 'name'); name.title = item.name;
     filename.append(fileIcon, name);
@@ -496,6 +504,7 @@ function downloadItem(item) {
   remember(item, data?.user);
 }
 const PREVIEW_KINDS = { jpg:'image', jpeg:'image', png:'image', gif:'image', webp:'image', bmp:'image', ico:'image', pdf:'pdf', txt:'text',
+  docx:'office', pptx:'office', xlsx:'office',
   mp4:'video', m4v:'video', webm:'video', ogv:'video', mov:'video', mkv:'video', avi:'video', wmv:'video',
   flv:'video', mpg:'video', mpeg:'video', mts:'video', m2ts:'video', ts:'video', '3gp':'video', '3g2':'video', vob:'video',
   asf:'video', divx:'video', f4v:'video', mxf:'video', rm:'video', rmvb:'video', ogm:'video', dv:'video',
@@ -539,14 +548,20 @@ async function showPreview() {
   status.hidden = false; status.textContent = 'Loading preview…'; content.hidden = true;
   if (kind === 'video' || kind === 'audio') { await playMedia(item, controller.signal, kind); return; }
   try {
-    const limit = (kind === 'text' ? 2 : 100) * 1024 ** 2;
+    const limit = (kind === 'text' ? 2 : kind === 'office' ? 25 : 100) * 1024 ** 2;
     if (item.size > limit) throw new Error('This file is too large to preview. Use Download.');
     const response = await fetch(item.url + '?preview=1', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
     if (!response.ok) throw new Error(response.status === 403 ? 'You no longer have permission to view this file.' : response.status === 413 ? 'This file is too large to preview. Use Download.' : 'Preview unavailable. The file may have moved or been deleted.');
     const blob = await response.blob();
     if (id !== previewRequest) return;
     if (blob.size > limit) throw new Error('This file is too large to preview. Use Download.');
-    if (mime === 'text/plain') {
+    if (kind === 'office') {
+      const {openOffice} = await import('/?asset=OfficePreview.mjs');
+      const viewer = await openOffice(blob, extensionOf(item.name), controller.signal);
+      if (id !== previewRequest) return;
+      content.append(viewer);
+      content.scrollTop = 0;
+    } else if (mime === 'text/plain') {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       if (id !== previewRequest) return;
       const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
@@ -623,7 +638,7 @@ async function playMedia(item, signal, kind, player = 'preview') {
   content.append(video);
   if ((kind === 'audio' ? NATIVE_AUDIO : NATIVE_VIDEO).has(extensionOf(item.name))) {
     video.src = item.url + '?media=1'; content.hidden = false; status.hidden = true;
-    if (player === 'watch') video.play().catch(() => {});
+    if (player !== 'preview') video.play().catch(() => {});
   } else {
     await convert();
   }
@@ -664,7 +679,10 @@ $('preview').addEventListener('close', clearPreview);
 $('preview-prev').addEventListener('click', () => stepPreview(-1));
 $('preview-next').addEventListener('click', () => stepPreview(1));
 $('preview-zoom').addEventListener('click', () => { const actual = $('preview-content').classList.toggle('actual'); $('preview-zoom').textContent = actual ? 'Fit to screen' : 'Actual size'; });
-$('preview').addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepPreview(e.key === 'ArrowLeft' ? -1 : 1); } });
+$('preview').addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.target.closest('select')) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepPreview(e.key === 'ArrowLeft' ? -1 : 1); }
+});
 function ask(title, description, initial, confirmText = 'Save', danger = false) {
   return new Promise(resolve => {
     $('dialog-title').textContent = title; $('dialog-description').textContent = description;
@@ -769,9 +787,221 @@ function startDrive() {
   load(location.pathname);
 }
 
+// The queue is a snapshot of the chosen songs. Searching and browsing other
+// folders leaves it intact. A rescan removes unavailable tracks from the queue.
+function setupMusic(renderLibrary, folder, timeline) {
+  const panel = $('music-player'), content = $('music-content'), dialog = $('music-queue');
+  const rows = new Map(), liked = new Set();
+  let likedKey, likedOnly = false, tracks = [], queue = [], position = -1, controller, repeat = 0;
+  const current = () => queue[position];
+  const title = item => item.name.replace(/\.[^.]+$/, '');
+  const parent = item => item.url.slice(0, item.url.lastIndexOf('/') + 1);
+  const modes = ['Off','All','One'];
+  $('music-home').hidden = $('music-liked').hidden = false;
+  timeline.className = 'track-list';
+
+  function action(label, symbol, run) {
+    const button = text('button','');
+    button.title = label;
+    button.setAttribute('aria-label',label);
+    button.append(icon(symbol));
+    button.onclick = run;
+    return button;
+  }
+  function artwork(item) {
+    const badge = text('span','','track-art');
+    let hue = 0;
+    for (const char of item.folder) hue = (hue * 31 + char.charCodeAt(0)) % 360;
+    badge.style.setProperty('--hue', hue);
+    badge.append(icon('music'));
+    return badge;
+  }
+  function details(item) {
+    const info = text('span','','track-info');
+    info.append(text('strong',title(item)),text('span',item.folder));
+    return info;
+  }
+  function showQueue() {
+    const fragment = document.createDocumentFragment();
+    queue.forEach((item, i) => {
+      const row = text('div','','queue-row');
+      const pick = text('button','','track-pick');
+      pick.append(text('span',i + 1), details(item));
+      pick.onclick = () => { dialog.close(); play(i); };
+      row.append(pick);
+      if (i === position) row.classList.add('current');
+      else row.append(action('Remove ' + item.name,'close',() => {
+        queue.splice(i,1);
+        if (i < position) position--;
+        updatePlayer();
+      }));
+      fragment.append(row);
+    });
+    $('queued-tracks').replaceChildren(fragment);
+  }
+  function updatePlayer() {
+    const item = current();
+    for (const [url,row] of rows) row.classList.toggle('current', url === item?.url);
+    panel.hidden = !item;
+    document.body.classList.toggle('has-track', !!item);
+    document.title = item ? title(item) + ' · MyMusic' : 'MyMusic · SMB Share Manager';
+    if (!item) { dialog.close(); return; }
+    $('music-title').textContent = title(item);
+    $('music-source').textContent = item.folder;
+    $('music-prev').disabled = position === 0 && repeat !== 1;
+    $('music-next').disabled = position === queue.length - 1 && repeat !== 1;
+    if (dialog.open) showQueue();
+  }
+  function release() {
+    controller?.abort();
+    const audio = content.querySelector('audio');
+    if (audio) {
+      audio.onended = null;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    content.replaceChildren();
+  }
+  function stop() {
+    release();
+    queue = [];
+    position = -1;
+    updatePlayer();
+  }
+  function play(i) {
+    if (i < 0 || i >= queue.length) return;
+    release();
+    position = i;
+    updatePlayer();
+    controller = new AbortController();
+    playMedia(current(),controller.signal,'audio','music');
+    const audio = content.querySelector('audio');
+    audio.loop = repeat === 2;
+    audio.onended = () => step(1);
+  }
+  function step(delta) {
+    let next = position + delta;
+    if (repeat === 1) next = (next + queue.length) % queue.length;
+    play(next);
+  }
+  function start(index, shuffle = false) {
+    queue = tracks.slice();
+    if (shuffle) {
+      for (let i = queue.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [queue[i],queue[j]] = [queue[j],queue[i]];
+      }
+    }
+    play(index);
+  }
+  $('play-all').onclick = () => start(0);
+  $('mix-all').onclick = () => start(0,true);
+  $('music-prev').onclick = () => step(-1);
+  $('music-next').onclick = () => step(1);
+  $('music-stop').onclick = stop;
+  $('music-repeat').onclick = () => {
+    repeat = (repeat + 1) % modes.length;
+    $('music-repeat').setAttribute('aria-pressed',repeat !== 0);
+    $('music-repeat').setAttribute('aria-label','Repeat ' + modes[repeat]);
+    $('repeat-mode').textContent = modes[repeat];
+    content.querySelector('audio').loop = repeat === 2;
+    updatePlayer();
+  };
+  $('show-queue').onclick = () => {
+    showQueue();
+    dialog.showModal();
+    dialog.querySelector('.current')?.scrollIntoView({block:'center'});
+  };
+  $('queue-close').onclick = () => dialog.close();
+  $('music-liked').onclick = () => {
+    likedOnly = !likedOnly;
+    $('music-liked').setAttribute('aria-pressed',likedOnly);
+    renderLibrary();
+  };
+
+  function trackRow(item,i) {
+    const row = text('div','','track-row');
+    rows.set(item.url,row);
+    const pick = text('button','','track-pick');
+    pick.title = item.folder + ' / ' + item.name;
+    pick.setAttribute('aria-label','Play ' + item.name);
+    pick.append(artwork(item),details(item));
+    pick.onclick = () => start(i);
+    const heart = action('Like ' + item.name,'heart',() => {
+      if (liked.has(item.url)) liked.delete(item.url);
+      else liked.add(item.url);
+      try { localStorage.setItem(likedKey, JSON.stringify([...liked])); }
+      catch { notify('Liked songs could not be saved in this browser.'); }
+      heart.setAttribute('aria-pressed',liked.has(item.url));
+      if (likedOnly) renderLibrary();
+    });
+    heart.setAttribute('aria-pressed',liked.has(item.url));
+    const add = action('Add to queue: ' + item.name,'add',() => {
+      if (!current()) { queue = [item]; play(0); }
+      else { queue.push(item); updatePlayer(); notify('Added to queue'); }
+    });
+    const download = action('Download ' + item.name,'download',() => downloadItem(item));
+    row.append(pick,text('span',extensionOf(item.name).toUpperCase(),'track-type'),heart,add,download);
+    return row;
+  }
+  function render(library, visible) {
+    tracks = visible;
+    rows.clear();
+    const groups = new Map();
+    for (const item of library) {
+      const url = parent(item);
+      if (!groups.has(url)) groups.set(url, {item, count:0});
+      groups.get(url).count++;
+    }
+    $('music-summary').textContent = library.length + (library.length === 1 ? ' song' : ' songs') + ' · ' +
+      groups.size + (groups.size === 1 ? ' folder' : ' folders');
+    const folders = document.createDocumentFragment();
+    for (const [url,{item,count}] of groups) {
+      const button = text('button','','music-folder');
+      button.title = item.folder;
+      button.setAttribute('aria-pressed',folder.value === url);
+      button.append(artwork(item),text('strong',item.folder.split(' / ').pop()),text('span',count + (count === 1 ? ' song' : ' songs')));
+      button.onclick = () => { folder.value = folder.value === url ? '' : url; renderLibrary(); };
+      folders.append(button);
+    }
+    $('music-folders').replaceChildren(folders);
+    $('play-all').disabled = $('mix-all').disabled = !tracks.length;
+    const fragment = document.createDocumentFragment();
+    tracks.forEach((item,i) => fragment.append(trackRow(item,i)));
+    timeline.replaceChildren(fragment);
+    updatePlayer();
+  }
+  return {
+    render,
+    matches: item => !likedOnly || liked.has(item.url),
+    empty: library => !library.length ? 'No audio files found in your shared folders.' :
+      likedOnly ? 'No matching liked songs. Use the heart beside a song to save it.' : 'No songs match these filters.',
+    loadUser(user) {
+      stop();
+      liked.clear();
+      likedKey = 'lan-music-liked:' + user.toLowerCase();
+      try {
+        const saved = JSON.parse(localStorage.getItem(likedKey) || '[]');
+        if (Array.isArray(saved)) for (const url of saved) if (typeof url === 'string') liked.add(url);
+      } catch { /* Likes remain available in memory. */ }
+    },
+    sync(library) {
+      if (!current()) return;
+      const byUrl = new Map(library.map(item => [item.url,item]));
+      const fresh = byUrl.get(current().url);
+      if (!fresh || fresh.modified !== current().modified || fresh.size !== current().size) { stop(); return; }
+      const before = queue.slice(0,position).filter(item => byUrl.has(item.url)).length;
+      queue = queue.map(item => byUrl.get(item.url)).filter(Boolean);
+      position = before;
+      updatePlayer();
+    }
+  };
+}
+
 function startMediaLibrary() {
-  const app = tubeApp ? 'MyTube' : 'MyPhotos';
-  document.body.classList.add(tubeApp ? 'tube-app' : 'photos-app');
+  const app = musicApp ? 'MyMusic' : tubeApp ? 'MyTube' : 'MyPhotos';
+  document.body.classList.add(musicApp ? 'music-app' : tubeApp ? 'tube-app' : 'photos-app');
   document.title = app + ' · SMB Share Manager';
   document.querySelector('.sidebar').hidden = $('drop-zone').hidden = true;
   $('photos').hidden = false;
@@ -779,15 +1009,23 @@ function startMediaLibrary() {
   brand.href = '/' + app;
   brand.setAttribute('aria-label', app + ' home');
   brand.lastElementChild.textContent = app;
-  brand.firstElementChild.replaceChildren(icon(tubeApp ? 'play' : 'photo'));
+  brand.firstElementChild.replaceChildren(icon(musicApp ? 'music' : tubeApp ? 'play' : 'photo'));
   const search = $('search'), folder = $('photo-folder'), kind = $('photo-kind');
-  search.placeholder = tubeApp ? 'Search videos and folders' : 'Search files and folders';
+  search.placeholder = musicApp ? 'Search songs and folders' : tubeApp ? 'Search videos and folders' : 'Search files and folders';
   search.setAttribute('aria-label', search.placeholder);
   const timeline = $('timeline'), status = $('photo-status');
   const dateLabel = new Intl.DateTimeFormat(undefined, {dateStyle:'full'});
   const library = [];
   let scan, scanning, skipped, truncated;
   const sort = $('tube-sort'), heading = document.querySelector('.photo-tools h1');
+  const music = musicApp ? setupMusic(renderLibrary, folder, timeline) : null;
+  if (musicApp) {
+    heading.textContent = 'Songs';
+    kind.hidden = true;
+    sort.hidden = false;
+    sort.setAttribute('aria-label', 'Sort songs');
+    sort.onchange = renderLibrary;
+  }
   let playing = null, playback = null;
   const watched = new Set();
   let saved = new Set(), positions = new Map(), savedOnly = false;
@@ -1006,21 +1244,23 @@ function startMediaLibrary() {
     visibleEntries = library.filter(item =>
       item.url.startsWith(folder.value) && (!kind.value || previewKind(item) === kind.value) &&
       (item.folder + '/' + item.name).toLowerCase().includes(query));
-    if (tubeApp) {
+    if (tubeApp || musicApp) {
+      if (musicApp) visibleEntries = visibleEntries.filter(music.matches);
       if (savedOnly) visibleEntries = visibleEntries.filter(item => saved.has(item.url));
       if (sort.value === 'old') visibleEntries.reverse();
       if (sort.value === 'name') visibleEntries.sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric:true}));
       if (playing) visibleEntries = visibleEntries.filter(item => !watched.has(item.url));
     }
     const count = visibleEntries.length;
-    const empty = playing ? 'No more videos in this queue.' : savedOnly ? 'No saved videos match. Turn off Watch later to browse all videos.' : library.length ? 'No matches. Try another folder or search.' :
+    const empty = musicApp ? music.empty(library) : playing ? 'No more videos in this queue.' : savedOnly ? 'No saved videos match. Turn off Watch later to browse all videos.' : library.length ? 'No matches. Try another folder or search.' :
       tubeApp ? 'No videos found.' : 'No photos or videos found.';
     status.textContent = (scanning ? 'Scanning shared folders… ' : '') +
-      (count ? count + (tubeApp ? (count === 1 ? ' video' : ' videos') :
+      (count ? count + (musicApp ? (count === 1 ? ' song' : ' songs') : tubeApp ? (count === 1 ? ' video' : ' videos') :
         (count === 1 ? ' item' : ' items') + ' · Newest modified first') : scanning ? '' : empty) +
       (skipped ? ' Some folders could not be read.' : '') +
       (truncated ? ' Some folders exceeded the 5,000-entry limit.' : '');
     if (statusOnly === true) return;
+    if (musicApp) { music.render(library, visibleEntries); return; }
     observer.disconnect();
     pending.clear();
     loaded.forEach((_, frame) => unload(frame));
@@ -1050,6 +1290,7 @@ function startMediaLibrary() {
     let failed = false, limited = false;
     async function list(url, previous) {
       const headers = {'X-Library':force ? 'refresh' : previous?.version || 'read'};
+      if (musicApp) headers['X-Library-Type'] = 'audio';
       const response = await fetch(url + '?list=1', {cache:'no-store', signal, headers});
       if (response.status === 204 && previous) return previous;
       if (!response.ok) throw new Error('Folder unavailable');
@@ -1075,6 +1316,7 @@ function startMediaLibrary() {
     const sameUser = data?.user === root.user;
     if (!sameUser) snapshots.clear();
     data = root;
+    if (musicApp && !sameUser) music.loadUser(root.user);
     if (tubeApp) loadVideoState();
     $('avatar').title = root.user;
     $('avatar').textContent = root.user.split('\\').pop()[0].toUpperCase();
@@ -1094,7 +1336,8 @@ function startMediaLibrary() {
         for (const item of listing.entries) {
           if (item.directory) {
             queue.push({url:item.url, label:parent.label + ' / ' + item.name});
-          } else if (previewKind(item) === 'video' || (!tubeApp && previewKind(item) === 'image')) {
+          } else if (musicApp ? previewKind(item) === 'audio' :
+            previewKind(item) === 'video' || (!tubeApp && previewKind(item) === 'image')) {
             items.push({...item, folder:parent.label, date:new Date(item.modified)});
           }
         }
@@ -1145,6 +1388,7 @@ function startMediaLibrary() {
         watch(null);
       }
     }
+    if (musicApp) music.sync(library);
     renderLibrary(unchanged);
     if (tubeApp && !playing) watchFromHistory();
   }
@@ -1160,5 +1404,5 @@ function startMediaLibrary() {
   refresh();
 }
 
-if (photosApp || tubeApp) startMediaLibrary();
+if (photosApp || tubeApp || musicApp) startMediaLibrary();
 else startDrive();

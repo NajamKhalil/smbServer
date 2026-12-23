@@ -48,8 +48,23 @@
       </div>
     </section>
     <div id="media-feed">
+    <section id="music-home" hidden aria-label="Music library">
+      <div class="music-intro">
+        <div class="album-sleeve" aria-hidden="true"><span data-icon="music"></span></div>
+        <div>
+          <p id="music-summary">Shared audio</p>
+          <h1>Your music</h1>
+          <div class="music-actions">
+            <button id="play-all" disabled><span data-icon="play"></span>Play all</button>
+            <button id="mix-all" disabled><span data-icon="shuffle"></span>Shuffle</button>
+          </div>
+        </div>
+      </div>
+      <div id="music-folders" aria-label="Browse music folders"></div>
+    </section>
     <div class="photo-tools">
       <h1>Library</h1>
+      <button id="music-liked" hidden aria-pressed="false"><span data-icon="heart"></span>Liked songs</button>
       <label id="autoplay-label" hidden><input type="checkbox" id="autoplay"> Autoplay</label>
       <button id="tube-saved" aria-pressed="false" hidden><span data-icon="clock"></span>Watch later</button>
       <select id="tube-sort" aria-label="Sort videos" hidden><option value="new">Newest first</option><option value="old">Oldest first</option><option value="name">Title A–Z</option></select>
@@ -61,6 +76,24 @@
     <div id="timeline"></div>
     </div>
   </main>
+  <section id="music-player" aria-label="Now playing" hidden>
+    <div class="now-track"><strong id="music-title"></strong><span id="music-source"></span></div>
+    <div class="music-transport">
+      <button id="music-prev" aria-label="Previous track"><span data-icon="previous"></span></button>
+      <div id="music-content"></div>
+      <span id="music-status" role="status" hidden></span>
+      <button id="music-next" aria-label="Next track"><span data-icon="next"></span></button>
+    </div>
+    <div class="music-options">
+      <button id="music-repeat" aria-label="Repeat off" aria-pressed="false"><span data-icon="repeat"></span><span id="repeat-mode">Off</span></button>
+      <button id="show-queue" aria-haspopup="dialog"><span data-icon="list"></span>Queue</button>
+      <button id="music-stop" aria-label="Close player"><span data-icon="close"></span></button>
+    </div>
+  </section>
+  <dialog id="music-queue" aria-labelledby="queue-title">
+    <header><h2 id="queue-title">Play queue</h2><button id="queue-close" aria-label="Close queue"><span data-icon="close"></span></button></header>
+    <div id="queued-tracks"></div>
+  </dialog>
   <main id="drop-zone">
     <section class="workspace">
       <div class="heading">

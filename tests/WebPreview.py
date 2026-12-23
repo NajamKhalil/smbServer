@@ -97,8 +97,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            # Scrolling or filtering cancels in-flight thumbnail requests.
-            if "media=thumbnail" not in self.path:
+            # Filtering or switching files cancels outstanding thumbnails and previews.
+            if "media=thumbnail" not in self.path and "preview=1" not in self.path:
                 raise
 
     def media_reply(self, body, mime):
@@ -146,11 +146,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, (ROOT / "tests" / "WebPreview.Tests.js").read_bytes(), "text/javascript")
         elif "asset" in args:
             name = args["asset"][0]
-            if name not in ("Launcher.js", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs"):
+            if name not in ("Launcher.js", "WebApp.css", "WebApp.js", "OfficePreview.mjs", "PdfRenderer.mjs", "PdfWorker.mjs"):
                 return self.reply(404, {})
             self.reply(200, (ROOT / name).read_bytes(),
                        "text/css" if name.endswith(".css") else "text/javascript")
-        elif request.path.rstrip("/").lower() in ("/myphotos", "/mytube"):
+        elif request.path.rstrip("/").lower() in ("/myphotos", "/mytube", "/mymusic"):
             self.reply(200, (ROOT / "WebApp.html").read_bytes(), "text/html; charset=utf-8")
         elif not drive and request.path == "/" and "list" not in args:
             self.reply(200, (ROOT / "Launcher.html").read_bytes(), "text/html; charset=utf-8")

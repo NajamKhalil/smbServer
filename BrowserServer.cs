@@ -1068,9 +1068,11 @@ public sealed class WebFolderServer : IDisposable
     }
 
     private readonly Dictionary<string, LibraryIndex> indexes = new Dictionary<string, LibraryIndex>();
-    private LibraryIndex IndexFor(BrowserGrant grant)
+    private LibraryIndex IndexFor(BrowserGrant grant, bool audioOnly)
     {
         string key = WindowsIdentity.GetCurrent().User.Value + "|" + grant.Name + "|" + grant.Root;
+        // Keep existing photo/video listings intact across upgrades.
+        if (audioOnly) key += "|audio";
         lock (sync)
         {
             LibraryIndex index;
@@ -1156,7 +1158,7 @@ public sealed class WebFolderServer : IDisposable
 
     public void LoadAssets(string directory)
     {
-        foreach (string name in new[] { "Launcher.html", "Launcher.js", "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs" })
+        foreach (string name in new[] { "Launcher.html", "Launcher.js", "WebApp.html", "WebApp.css", "WebApp.js", "OfficePreview.mjs", "PdfRenderer.mjs", "PdfWorker.mjs" })
             assets[name] = File.ReadAllBytes(Path.Combine(directory, name));
         MediaTools.SetAppDirectory(directory);
     }
@@ -1460,7 +1462,8 @@ public sealed class WebFolderServer : IDisposable
                 string path = Resolve(grant.Root, new string[0]);
                 using (var locks = new DirectoryLocks(path, true))
                 {
-                    if (context.Request.Headers["X-Library"] != null) index = IndexFor(grant);
+                    if (context.Request.Headers["X-Library"] != null)
+                        index = IndexFor(grant, context.Request.Headers["X-Library-Type"] == "audio");
                 }
             }
             catch (UnauthorizedAccessException) { continue; }
@@ -1496,7 +1499,7 @@ public sealed class WebFolderServer : IDisposable
             {
                 if (method == "POST") { Reply(context, 405, "Choose a folder", "Changes require a shared folder."); return; }
                 string asset = context.Request.QueryString["asset"];
-                if (asset == "Launcher.js" || asset == "WebApp.css" || asset == "WebApp.js" || asset == "PdfRenderer.mjs" || asset == "PdfWorker.mjs") { Asset(context, asset); return; }
+                if (asset == "Launcher.js" || asset == "WebApp.css" || asset == "WebApp.js" || asset == "OfficePreview.mjs" || asset == "PdfRenderer.mjs" || asset == "PdfWorker.mjs") { Asset(context, asset); return; }
                 if (context.Request.QueryString["list"] == "1") ShowShares(context);
                 else Asset(context, "Launcher.html");
                 return;
@@ -1509,11 +1512,11 @@ public sealed class WebFolderServer : IDisposable
             if (route.Length == 2 || (grant == null && route.Length == 3 && route[2] == ""))
             {
                 string app = route[1].ToLowerInvariant();
-                if (app == "mydrive" || app == "myphotos" || app == "mytube")
+                if (app == "mydrive" || app == "myphotos" || app == "mytube" || app == "mymusic")
                 {
                     if (method == "POST") Reply(context, 405, "Choose a folder", "Changes require a shared folder.");
                     else if (app == "mydrive") ShowShares(context);
-                    else if (route.Length == 3) response.Redirect(app == "myphotos" ? "/MyPhotos" : "/MyTube");
+                    else if (route.Length == 3) response.Redirect(app == "myphotos" ? "/MyPhotos" : app == "mymusic" ? "/MyMusic" : "/MyTube");
                     else Asset(context, "WebApp.html");
                     return;
                 }
@@ -1551,7 +1554,8 @@ public sealed class WebFolderServer : IDisposable
                 string parent = parts.Count == 0 ? "/" : ShareUrl(grant);
                 for (int i = 0; i < parts.Count - 1; i++) parent += Uri.EscapeDataString(parts[i]) + "/";
                 string library = context.Request.Headers["X-Library"];
-                LibraryIndex index = library == null ? null : IndexFor(grant);
+                bool audioOnly = library != null && context.Request.Headers["X-Library-Type"] == "audio";
+                LibraryIndex index = library == null ? null : IndexFor(grant, audioOnly);
                 long before = index == null ? 0 : index.Revision;
                 string stamp = index == null ? null : LibraryIndex.Stamp(path);
                 if (index != null && library != "refresh")
@@ -1570,7 +1574,7 @@ public sealed class WebFolderServer : IDisposable
                 bool truncated = false;
                 foreach (string child in Directory.EnumerateFileSystemEntries(path))
                 {
-                    if (++displayed > 5000) { truncated = true; break; }
+                    if (!audioOnly && ++displayed > 5000) { truncated = true; break; }
                     FileAttributes attributes;
                     try { attributes = File.GetAttributes(child); }
                     catch (UnauthorizedAccessException) { continue; }
@@ -1580,7 +1584,8 @@ public sealed class WebFolderServer : IDisposable
                     string name = Path.GetFileName(child);
                     if (name.StartsWith(".smb-upload-", StringComparison.OrdinalIgnoreCase)) continue;
                     bool directory = (attributes & FileAttributes.Directory) != 0;
-                    if (library != null && !directory && !LibraryMedia.IsMatch(Path.GetExtension(name))) continue;
+                    if (library != null && !directory && !(audioOnly ? LibraryAudio : LibraryMedia).IsMatch(Path.GetExtension(name))) continue;
+                    if (audioOnly && ++displayed > 5000) { truncated = true; break; }
                     try
                     {
                         var info = new FileInfo(child);
@@ -1616,9 +1621,10 @@ public sealed class WebFolderServer : IDisposable
                         string extension = Path.GetExtension(path).ToLowerInvariant();
                         bool image = extension == ".jpg" || extension == ".jpeg" || extension == ".png" ||
                             extension == ".gif" || extension == ".webp" || extension == ".bmp" || extension == ".ico";
-                        if (!image && extension != ".pdf" && extension != ".txt")
+                        bool office = extension == ".docx" || extension == ".xlsx" || extension == ".pptx";
+                        if (!image && !office && extension != ".pdf" && extension != ".txt")
                         { Reply(context, 415, "Preview unavailable", "Download this file to open it."); return; }
-                        long limit = extension == ".txt" ? 2L * 1024 * 1024 : 100L * 1024 * 1024;
+                        long limit = (extension == ".txt" ? 2L : office ? 25L : 100L) * 1024 * 1024;
                         if (file.Length > limit)
                         { Reply(context, 413, "Preview too large", "Download this file to open it."); return; }
                     }
@@ -1812,6 +1818,8 @@ public sealed class WebFolderServer : IDisposable
 
     private const string VideoExtensions = "mp4|m4v|webm|ogv|mov|mkv|avi|wmv|flv|mpg|mpeg|mts|m2ts|ts|3gp|3g2|vob|asf|divx|f4v|mxf|rm|rmvb|ogm|dv";
     private static readonly Regex LibraryMedia = new Regex(@"^\.(jpg|jpeg|png|gif|webp|bmp|ico|" + VideoExtensions + ")$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex LibraryAudio = new Regex(@"^\.(mp3|wav|wave|m4a|aac|flac|ogg|oga|opus|weba|wma|aiff|aif|amr|ac3|dts|ape|mka|m4b|au|caf|wv)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private void ServeMedia(HttpListenerContext context, string path)

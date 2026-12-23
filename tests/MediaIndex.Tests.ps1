@@ -13,6 +13,14 @@ $snapshotType = [WebFolderServer].GetNestedType('FolderSnapshot', 'NonPublic')
 Add-Type -AssemblyName System.Web.Extensions
 $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $storeType = [WebFolderServer].Assembly.GetType('MediaIndexStore')
+$audioFilter = [WebFolderServer].GetField('LibraryAudio','NonPublic,Static').GetValue($null)
+$visualFilter = [WebFolderServer].GetField('LibraryMedia','NonPublic,Static').GetValue($null)
+foreach ($extension in @('.MP3','.flac','.m4a','.OGG','.wav','.wma','.opus','.aiff','.mka')) {
+    Assert ($audioFilter.IsMatch($extension) -and -not $visualFilter.IsMatch($extension)) "Audio filter missed $extension"
+}
+foreach ($extension in @('.mp4','.mkv','.webm','.jpeg','.png','.xlsx','.docx','.txt','.exe')) {
+    Assert (-not $audioFilter.IsMatch($extension)) "Non-audio extension indexed as music: $extension"
+}
 function Open-TestLibrary([string]$account) {
     $script:store = $storeType::Open($dir)
     Assert ($null -ne $store) 'Could not open Windows SQLite.'
@@ -58,6 +66,9 @@ try {
     [IO.Directory]::SetLastWriteTimeUtc($paths[3], $stamp)
     Open-TestLibrary 'account-b|share'
     Assert ($null -eq (Read-TestFolder $paths[0])) 'Snapshot crossed accounts.'
+    Close-TestLibrary
+    Open-TestLibrary 'account-a|share|audio'
+    Assert ($null -eq (Read-TestFolder $paths[0])) 'Visual snapshot crossed into the music library.'
     Close-TestLibrary
     Open-TestLibrary 'account-a|share'
     $parent = $serializer.Deserialize('{"Entries":[{"name":"unchanged","directory":true,"url":"/share/unchanged/"},{"name":"added","directory":true,"url":"/share/added/"}]}', $snapshotType)

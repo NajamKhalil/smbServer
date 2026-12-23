@@ -17,7 +17,8 @@ having to configure each share through Windows administration tools.
 - **Username and password controls:** create a local sharing account or verify an existing account.
 - **Encrypted SMB:** new shares require SMB 3 encryption.
 - **HTTPS browser access:** sign in with the same SMB Windows account to browse and download.
-- **In-app previews:** images, PDF pages, TXT files, and videos (with automatic conversion for unsupported formats) in a full-screen web viewer.
+- **In-app previews:** Word, PowerPoint, Excel, PDF, text, images, audio, and video.
+- **Media libraries:** browse shared photos, videos and music in MyPhotos, MyTube, and MyMusic.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
@@ -51,7 +52,21 @@ from its menu. Browse the current filtered/sorted folder with Previous/Next or t
 keys; press Esc to close. Images offer Fit to screen / Actual size. PDFs have
 separate page controls. The Download buttons always save the original file.
 
-Supported: JPEG, PNG, GIF, WebP, BMP, ICO, PDF, and TXT (UTF-8 or BOM-marked UTF-16).
+MyDrive also opens **Word (.docx), PowerPoint (.pptx), and Excel (.xlsx)**
+files up to 25 MB in a read-only browser preview. No Office installation or
+external document service is required. Use the arrows or the dropdown above
+the document to change slides or worksheets. Page Up and Page Down also work
+when the dropdown is closed and unfocused.
+
+Word previews show text, basic formatting, tables, and embedded pictures.
+Slides use a simplified layout. Excel shows populated rows and columns from
+visible sheets, using saved formula results or the formula text when no result
+is available. The viewer never runs macros or recalculates formulas. Complex
+formatting, charts, and animations may be missing. Download the original for
+editing, exact layout, older .doc/.ppt/.xls formats, encrypted files, or files
+that exceed the viewer's size and complexity limits.
+
+Other supported previews include JPEG, PNG, GIF, WebP, BMP, ICO, PDF, and TXT (UTF-8 or BOM-marked UTF-16).
 Preview limits are 100 MB for images/PDFs and 2 MB for text; larger files remain
 downloadable. Password-protected PDFs should be downloaded and opened locally.
 PDF previews render pages rather than interactive forms or embedded scripts.
@@ -247,7 +262,20 @@ use MyDrive's playback fallback.
 current browser per Windows account. Pausing or leaving a video saves your
 position unless you're within five seconds of the start or end.
 
-Both apps share a SQLite index at
+**MyMusic** (`/MyMusic`) finds supported audio files in MyDrive shares and
+subfolders. Search by filename or folder, browse by folder, or use **Play all**
+or **Shuffle** on the current results. Use **+** to add songs to the queue,
+and **Queue** to jump to a track or remove a queued song. Repeat cycles
+through Off, All, and One. Liked songs are saved per Windows account in
+the current browser. Browsing and filtering leave playback running.
+
+MyMusic uses a separate audio-only listing in the same index. It includes
+MP3, WAV, WAVE, M4A, AAC, FLAC, OGG, OGA, Opus, WebA, WMA, AIFF, AIF, AMR,
+AC3, DTS, APE, MKA, M4B, AU, CAF, and WV files. Only audio files and
+subfolders count toward its 5,000-entry limit per folder. The player uses
+the same local conversion fallback as MyDrive for unsupported audio.
+
+All three media apps share a SQLite index at
 `%ProgramData%\SMB Share Manager\media-index.sqlite`. The index stores
 folder and media metadata separately for each Windows account and share.
 It uses Windows' built-in SQLite library and the protected browser configuration
@@ -371,7 +399,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.14.0.exe
+dist/SMB-Share-Manager-Setup-1.15.0.exe
 dist/SHA256SUMS.txt
 ```
 
@@ -412,7 +440,8 @@ These checks do not replace installation, reboot, and cross-device testing on Wi
 | `Setup.ps1` | Installation, startup registration, and uninstall |
 | `BrowserAccess.ps1` | Browser controls, persistent links, and LAN firewall configuration |
 | `BrowserServer.cs` | HTTPS server, Windows sign-in, impersonated file access, previews, and video conversion |
-| `MediaIndex.cs` | Persistent SQLite folder listings for MyPhotos and MyTube |
+| `MediaIndex.cs` | Persistent SQLite folder listings for MyPhotos, MyTube, and MyMusic |
+| `OfficePreview.mjs` | Browser-based Word, PowerPoint, and Excel previews |
 | `BrowserTls.ps1` | Local HTTPS certificate creation, binding, and public export |
 | `SharingAccount.ps1` | Username/password controls and Windows account provisioning |
 | `installer/` | C# installer launcher and administrator manifest |

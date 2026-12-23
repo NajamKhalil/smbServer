@@ -47,13 +47,14 @@ function MediaRequest([string]$Path, [string]$Range = $null, [string]$Method = '
         return @{ Status = [int]$response.StatusCode; Body = $body; Headers = $headers }
     } finally { $client.Dispose() }
 }
-function Request([string]$Path, [string]$Method = 'GET', [bool]$Authenticated = $true, [string]$Library = '') {
+function Request([string]$Path, [string]$Method = 'GET', [bool]$Authenticated = $true, [string]$Library = '', [switch]$AudioOnly) {
     $request = [Net.HttpWebRequest]::Create("https://localhost:$port$Path")
     $request.Method = $Method
     if ($Method -eq 'POST') { $request.ContentLength = 0 }
     $request.Proxy = $null
     $request.Timeout = 5000
     if ($Library) { $request.Headers['X-Library'] = $Library }
+    if ($AudioOnly) { $request.Headers['X-Library-Type'] = 'audio' }
     if ($Authenticated) {
         $request.Headers['Authorization'] = 'Basic ' + [Convert]::ToBase64String(
             [Text.Encoding]::UTF8.GetBytes("${account}:$testPassword"))
@@ -148,19 +149,21 @@ try {
         Assert ((Request '/').Status -eq 401) 'Invalid credentials were accepted.'
     } finally { $account = $validAccount }
     $launcher = Request '/'
-    foreach ($app in @('/Mydrive', '/MyPhotos', '/MyTube')) {
+    foreach ($app in @('/Mydrive', '/MyPhotos', '/MyTube', '/MyMusic')) {
         Assert ($launcher.Body.Contains('href="' + $app + '"')) "Launcher missing $app."
         Assert ((Request $app).Status -eq 200) "App route failed: $app"
     }
     Assert ((Request '/Mydrive').Body.Contains('WebApp.js')) 'Drive did not load the file browser.'
     Assert ((Request '/MyPhotos').Body.Contains('WebApp.js')) 'MyPhotos did not load the gallery.'
     Assert ((Request '/MyTube').Body.Contains('WebApp.js')) 'MyTube did not load the video library.'
+    Assert ((Request '/MyMusic').Body.Contains('WebApp.js')) 'MyMusic did not load the audio library.'
     Assert ((Request '/?asset=Launcher.js').Status -eq 200) 'Launcher script missing.'
     Assert ((Request '/?list=1').Body.Contains($grant.Name)) 'Legacy share list unavailable.'
     $index = Request '/Mydrive?list=1'
     Assert ($index.Status -eq 200 -and $index.Body.Contains($grant.Name)) 'Missing share on home page.'
     Assert ((($index.Body | ConvertFrom-Json).entries[0].url) -eq $shareUrl) 'Share URL was not encoded.'
     Assert ((Request '/?asset=PdfRenderer.mjs').Headers['Content-Type'].StartsWith('text/javascript')) 'PDF renderer missing.'
+    Assert ((Request '/?asset=OfficePreview.mjs').Headers['Content-Type'].StartsWith('text/javascript')) 'Office viewer missing.'
     Assert ((Request '/?asset=PdfWorker.mjs').Status -eq 200) 'PDF worker missing.'
     Assert ((Request '/' 'HEAD').Status -eq 200) 'Home page HEAD failed.'
     Assert ((Request '/incorrect/').Status -eq 404) 'Unknown share was accepted.'
@@ -179,6 +182,13 @@ try {
         Start-Sleep -Milliseconds 100
     }
     Assert ($updated.Body.Contains('new-photo.jpg')) 'Folder update was missed.'
+    Set-Content -LiteralPath (Join-Path $shared 'track.FLAC') -Value 'fixture'
+    Set-Content -LiteralPath (Join-Path $shared 'movie.mov') -Value 'fixture'
+    $photos = (Request ($shareUrl + '?list=1') -Library 'refresh').Body | ConvertFrom-Json
+    $songs = (Request ($shareUrl + '?list=1') -Library 'read' -AudioOnly).Body | ConvertFrom-Json
+    Assert ('track.FLAC' -notin $photos.entries.name -and 'movie.mov' -in $photos.entries.name) 'Visual index contains audio.'
+    Assert ('track.FLAC' -in $songs.entries.name -and 'folder' -in $songs.entries.name) 'MyMusic missed audio or subfolders.'
+    Assert (@($songs.entries | Where-Object { -not $_.directory -and $_.name -ne 'track.FLAC' }).Count -eq 0) 'MyMusic listed non-audio files.'
     Assert ($listing.Headers['Referrer-Policy'] -eq 'no-referrer') 'Referrer policy missing.'
     $download = Request ($shareUrl + 'hello%20%26%20world.txt')
     Assert ($download.Status -eq 200 -and $download.Body -eq 'download content') 'Download content mismatch.'
@@ -210,7 +220,7 @@ try {
     $large = [IO.File]::Create((Join-Path $shared 'large.txt'))
     try { $large.SetLength(2MB + 1) } finally { $large.Dispose() }
     Assert ((Request ($shareUrl + 'large.txt?preview=1')).Status -eq 413) 'Text preview limit ignored.'
-    foreach ($extension in @('png','pdf')) {
+    foreach ($extension in @('png','pdf','docx','pptx','xlsx')) {
         [IO.File]::WriteAllText((Join-Path $shared "sample.$extension"), 'fixture bytes')
         Assert ((Request ($shareUrl + "sample.$extension`?preview=1")).Status -eq 200) "$extension preview request failed."
     }
