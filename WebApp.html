@@ -29,21 +29,25 @@
   </aside>
   <main id="drop-zone">
     <section class="workspace">
-      <div class="heading"><div><div class="eyebrow">SMB SHARE MANAGER</div><h1 id="title">Shared folders</h1></div><span id="permission" class="permission" hidden></span></div>
-      <div id="breadcrumbs" class="breadcrumbs" aria-label="Folder path"></div>
-      <div class="toolbar">
-        <div class="actions">
-          <button id="new-folder" disabled><span data-icon="addfolder"></span><span>New folder</span></button>
-          <button id="download" disabled><span data-icon="download"></span><span>Download</span></button>
-          <button id="rename" disabled><span data-icon="edit"></span><span>Rename</span></button>
-          <button id="delete" disabled><span data-icon="trash"></span><span>Delete</span></button>
-          <button id="favourite" disabled><span data-icon="star"></span><span id="favourite-label">Favourite folder</span></button>
-        </div>
+      <div class="heading">
+        <h1 id="title">Shared folders</h1>
+        <span id="permission" class="permission" hidden></span>
         <div class="view-controls">
-          <select id="sort" aria-label="Sort files"><option value="name">Name A–Z</option><option value="modified">Recently modified</option><option value="size">Largest first</option></select>
           <button id="list-view" title="List view" aria-label="List view"><span data-icon="list"></span></button>
           <button id="grid-view" title="Grid view" aria-label="Grid view"><span data-icon="grid"></span></button>
         </div>
+      </div>
+      <div id="breadcrumbs" class="breadcrumbs" aria-label="Folder path"></div>
+      <div class="toolbar">
+        <div class="actions" id="actions">
+          <button id="clear-selection" aria-label="Clear selection" title="Clear selection" hidden><span data-icon="close"></span>1 selected</button>
+          <button id="new-folder" disabled><span data-icon="addfolder"></span><span>New folder</span></button>
+          <button id="download" title="Download" disabled><span data-icon="download"></span><span>Download</span></button>
+          <button id="rename" title="Rename" disabled><span data-icon="edit"></span><span>Rename</span></button>
+          <button id="delete" title="Delete" disabled><span data-icon="trash"></span><span>Delete</span></button>
+          <button id="favourite" disabled><span data-icon="star"></span><span id="favourite-label">Favourite folder</span></button>
+        </div>
+        <select id="sort" aria-label="Sort files"><option value="name">Name A–Z</option><option value="modified">Recently modified</option><option value="size">Largest first</option></select>
       </div>
       <div id="notice" class="notice" hidden role="status"></div>
       <div id="loading" class="loading" role="status">Opening your files…</div>
@@ -53,6 +57,7 @@
     </section>
     <div id="drop-overlay" hidden><span data-icon="upload"></span><h2>Drop files to upload</h2><p id="drop-folder"></p></div>
   </main>
+  <div id="item-menu" role="menu" aria-label="Item actions" hidden></div>
   <section id="transfer" class="transfer" hidden aria-live="polite"><div><strong id="transfer-title">Uploading</strong><button id="cancel-upload" aria-label="Cancel current upload">Cancel</button></div><p id="transfer-file"></p><progress id="progress" max="100" value="0"></progress></section>
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><p id="dialog-description"></p><label id="dialog-label">Name<input id="dialog-input" autocomplete="off" maxlength="255"></label><div class="dialog-actions"><button id="dialog-cancel" type="button">Cancel</button><button id="dialog-submit" class="primary" type="submit">Save</button></div></form></dialog>

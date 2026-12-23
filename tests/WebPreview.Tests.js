@@ -3,6 +3,29 @@
 (async () => {
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   assert(location.hostname === '127.0.0.1' && location.port === '18765', 'Use the loopback fixture.');
+  const rowFor = name => Array.from(document.querySelectorAll('.file-row'))
+    .find(row => row.querySelector('.name').textContent === name);
+  const menuLabels = () => Array.from($('item-menu').querySelectorAll('button'), button => button.childNodes[1].textContent);
+  await load('/');
+  rowFor('Project files').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
+  assert(menuLabels().join(',') === 'Open,Favourite folder', 'Unexpected share actions.');
+  await load('/Project%20files/');
+  assert($('item-menu').hidden, 'Menu stayed open during navigation.');
+  const lastButton = Array.from(document.querySelectorAll('.row-more')).pop();
+  lastButton.scrollIntoView();
+  lastButton.click();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const bounds = $('item-menu').getBoundingClientRect();
+  assert(bounds.height && bounds.bottom <= innerHeight && bounds.right <= innerWidth, 'Menu hidden or clipped.');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+  assert($('item-menu').hidden && document.activeElement === lastButton, 'Menu focus not restored.');
+  rowFor('Meeting notes.txt').querySelector('.row-more').click();
+  assert(menuLabels().join(',') === 'Preview,Download,Rename,Delete', 'Unexpected file actions.');
+  $('item-menu').lastElementChild.click();
+  assert($('dialog').open && $('dialog-title').textContent.includes('Meeting notes.txt'), 'Wrong delete target.');
+  $('dialog-cancel').click();
+  $('clear-selection').click();
+  window.scrollTo(0, 0);
   const favouritesKey = 'lan-drive-favourites:' + data.user.toLowerCase();
   const previousFavourites = localStorage.getItem(favouritesKey);
   try {

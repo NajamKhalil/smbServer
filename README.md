@@ -26,8 +26,12 @@ having to configure each share through Windows administration tools.
 
 ## Web previews
 
-Double-click a supported file, press Enter on its row, or use its **Preview file**
-button. Browse the current filtered/sorted folder with Previous/Next or the arrow
+Right-click a file or folder, use its three-dot button, or press Shift+F10 to
+see available actions. Delete asks for confirmation and permanently removes the
+item from the PC. Only empty folders can be deleted.
+
+Double-click a supported file, press Enter on its row, or choose **Preview**
+from its menu. Browse the current filtered/sorted folder with Previous/Next or the arrow
 keys; press Esc to close. Images offer Fit to screen / Actual size. PDFs have
 separate page controls. The Download buttons always save the original file.
 
@@ -311,7 +315,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.8.0.exe
+dist/SMB-Share-Manager-Setup-1.9.0.exe
 dist/SHA256SUMS.txt
 ```
 

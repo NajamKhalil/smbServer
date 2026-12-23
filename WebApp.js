@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const paths = {
+  more: 'M12 5h.01M12 12h.01M12 19h.01',
+  close: 'M6 6l12 12M6 18L18 6',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z',
   file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8l-5-5Zm0 0v5h5M8 13h8M8 17h5',
@@ -26,10 +28,10 @@ function icon(name) {
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.append(icon(el.dataset.icon)));
 let data = null, selected = null, loading = false, busy = false, requestId = 0, activeUpload = null, cancelUploads = false, toastTimer;
-let view = 'list';
+let view = 'grid';
 let visibleEntries = [], previewItems = [], previewIndex = 0, previewRequest = 0, previewAbort = null, previewUrl = null;
 let pdfTask = null, pdfDocument = null, pdfPage = 1, pdfRender = null, pdfGeneration = 0;
-try { view = localStorage.getItem('lan-drive-view') === 'grid' ? 'grid' : 'list'; } catch (_) {}
+try { if (localStorage.getItem('lan-drive-view') === 'list') view = 'list'; } catch (_) {}
 const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
 let favourites = [], favouritesUser = null;
 const recentKey = user => 'lan-drive-recent:' + user.toLowerCase();
@@ -84,7 +86,8 @@ $('recent').addEventListener('click', () => { renderRecent(); $('recents').showM
 $('recent-close').addEventListener('click', () => $('recents').close());
 $('recent-clear').addEventListener('click', () => { saveRecent(data.user, []); renderRecent(); });
 function favouriteTarget() {
-  return selected?.directory ? selected : data?.share ? {name:data.name, url:data.path} : null;
+  if (selected) return selected.directory ? selected : null;
+  return data?.share ? {name:data.name, url:data.path} : null;
 }
 function saveFavourites() {
   try { localStorage.setItem('lan-drive-favourites:' + favouritesUser, JSON.stringify(favourites)); }
@@ -128,6 +131,10 @@ $('favourite').addEventListener('click', () => {
 function notify(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 6500); }
 function size(value) { if (value == null) return '—'; if (value < 1024) return value + ' B'; const units = ['KB','MB','GB']; let i = -1; do { value /= 1024; i++; } while (value >= 1024 && i < 2); return value.toFixed(value < 10 ? 1 : 0) + ' ' + units[i]; }
 function controls() {
+  closeMenu();
+  $('clear-selection').hidden = !selected;
+  $('actions').classList.toggle('selecting', !!selected);
+  $('new-folder').hidden = !!selected || !data?.canWrite;
   $('recent').disabled = busy || loading || !data;
   const target = favouriteTarget();
   const saved = !!target && favourites.some(item => item.url === target.url);
@@ -140,11 +147,104 @@ function controls() {
   $('upload').disabled = $('new-folder').disabled = !writable;
   $('rename').disabled = $('delete').disabled = !writable || !selected;
   $('download').disabled = !selected || selected.directory || busy || loading;
+  for (const id of ['rename','delete','download','favourite']) $(id).hidden = $(id).disabled;
   $('permission').hidden = !data?.share;
   $('permission').textContent = data?.canWrite ? 'Read / write share' : 'Read-only share';
   $('permission').classList.toggle('read-only', !data?.canWrite);
   $('permission').title = 'Your Windows folder permissions also apply.';
 }
+const menu = $('item-menu');
+let menuTrigger = null, menuScrollY = 0;
+function closeMenu(restore = false) {
+  if (!menuTrigger) return;
+  menu.hidden = true;
+  menuTrigger.setAttribute('aria-expanded', 'false');
+  if (restore) menuTrigger.focus({preventScroll:true});
+  menuTrigger = null;
+}
+function selectItem(item, row) {
+  selected = item;
+  const previous = $('files').querySelector('.is-selected');
+  if (previous) {
+    previous.classList.remove('is-selected');
+    previous.querySelector('.filename').setAttribute('aria-pressed', 'false');
+  }
+  if (row) {
+    row.classList.add('is-selected');
+    row.querySelector('.filename').setAttribute('aria-pressed', 'true');
+  }
+  controls();
+}
+function showMenu(item, row, trigger, pointer) {
+  if (busy || loading) return;
+  selectItem(item, row);
+  menuTrigger = trigger;
+  trigger.setAttribute('aria-expanded', 'true');
+  menu.replaceChildren();
+  function action(label, symbol, run, shortcut) {
+    const button = text('button', '');
+    button.setAttribute('role', 'menuitem');
+    button.tabIndex = -1;
+    button.append(icon(symbol), label);
+    if (shortcut) button.append(text('kbd', shortcut));
+    button.addEventListener('click', () => { closeMenu(true); run(); });
+    menu.append(button);
+  }
+  if (item.directory || previewKind(item)) {
+    action(item.directory ? 'Open' : 'Preview', 'open', () => openItem(item), 'Enter');
+  }
+  if (!$('download').disabled) action('Download', 'download', () => $('download').click());
+  if (!$('favourite').disabled) action($('favourite-label').textContent, 'star', () => $('favourite').click());
+  if (!$('rename').disabled) action('Rename', 'edit', () => $('rename').click(), 'F2');
+  if (!$('delete').disabled) {
+    menu.append(document.createElement('hr'));
+    action('Delete', 'trash', () => $('delete').click(), 'Delete');
+  }
+  const rect = trigger.getBoundingClientRect();
+  menuScrollY = window.scrollY;
+  menu.hidden = false;
+  const x = pointer ? pointer.clientX : rect.right - menu.offsetWidth;
+  const y = pointer ? pointer.clientY : rect.bottom;
+  menu.style.left = Math.max(8, Math.min(x, document.documentElement.clientWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px';
+  menu.firstElementChild.focus({preventScroll:true});
+}
+menu.addEventListener('keydown', e => {
+  const items = Array.from(menu.querySelectorAll('button'));
+  const index = items.indexOf(e.target);
+  if (e.key === 'Tab') return closeMenu(true);
+  if (e.key === 'Escape') closeMenu(true);
+  else if (e.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+  else if (e.key === 'ArrowUp') items[(index + items.length - 1) % items.length].focus();
+  else if (e.key === 'Home') items[0].focus();
+  else if (e.key === 'End') items.at(-1).focus();
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+});
+document.addEventListener('pointerdown', e => {
+  if (!menu.contains(e.target) && !menuTrigger?.contains(e.target)) closeMenu();
+});
+document.addEventListener('focusin', e => {
+  if (!menu.contains(e.target) && e.target !== menuTrigger) closeMenu();
+});
+window.addEventListener('resize', () => closeMenu());
+// A scroll that brought the button into view can dispatch after the click.
+window.addEventListener('scroll', () => { if (window.scrollY !== menuScrollY) closeMenu(); });
+$('clear-selection').addEventListener('click', () => selectItem(null));
+$('drop-zone').addEventListener('click', e => {
+  if (selected && !e.target.closest('.file-row,button,select,.toolbar')) selectItem(null);
+});
+document.addEventListener('keydown', e => {
+  if (!selected || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
+      e.target.closest('input,select,dialog')) return;
+  if (e.key === 'Escape') selectItem(null);
+  if (e.key === 'F2' || e.key === 'Delete') {
+    e.preventDefault();
+    closeMenu(true);
+    $(e.key === 'F2' ? 'rename' : 'delete').click();
+  }
+});
 function render() {
   if (!data) return;
   const query = $('search').value.toLocaleLowerCase();
@@ -162,35 +262,53 @@ function render() {
   header.append(text('span','Name'), text('span','Date modified','modified'), text('span','Size','size'), text('span',''));
   container.append(header);
   for (const item of entries) {
-    const row = text('div', '', 'file-row'); row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label', item.name);
-    row.classList.toggle('is-selected', selected?.url === item.url); row.setAttribute('aria-pressed', selected?.url === item.url);
-    const filename = text('div', '', 'filename');
+    const row = text('div', '', 'file-row');
+    row.classList.toggle('is-selected', selected?.url === item.url);
+    const filename = text('button', '', 'filename');
+    filename.setAttribute('aria-pressed', selected?.url === item.url);
     const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : ['video','audio'].includes(previewKind(item)) ? previewKind(item) : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
     const fileIcon = text('span', '', 'file-icon ' + category); fileIcon.append(icon(item.directory ? 'folder' : 'file'));
     const name = text('span', item.name, 'name'); name.title = item.name;
     filename.append(fileIcon, name);
     const date = item.modified ? new Date(item.modified).toLocaleDateString(undefined, {month:'short', day:'numeric', year:'numeric'}) : 'Shared folder';
-    const open = text('button', '', 'row-open'); open.append(icon(item.directory || previewKind(item) ? 'open' : 'download'));
-    open.title = item.directory ? 'Open folder' : previewKind(item) ? 'Preview file' : 'Download file'; open.setAttribute('aria-label', open.title + ': ' + item.name);
-    open.addEventListener('click', e => { e.stopPropagation(); openItem(item); });
-    row.append(filename, text('span', date, 'modified'), text('span', item.directory ? 'Folder' : size(item.size), 'size'), open);
-    row.addEventListener('click', () => {
-      selected = item;
-      container.querySelectorAll('.file-row').forEach(el => { el.classList.toggle('is-selected', el === row); el.setAttribute('aria-pressed', el === row); });
-      controls();
+    const more = text('button', '', 'row-more');
+    more.append(icon('more'));
+    more.title = 'More actions';
+    more.setAttribute('aria-label', 'More actions for ' + item.name);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.addEventListener('click', e => {
+      e.stopPropagation();
+      if (menuTrigger === more) closeMenu(true);
+      else showMenu(item, row, more);
     });
-    row.addEventListener('dblclick', () => openItem(item));
-    row.addEventListener('keydown', e => { if (e.target !== row) return; if (e.key === 'Enter') { e.preventDefault(); openItem(item); } if (e.key === ' ') { e.preventDefault(); row.click(); } });
+    row.append(filename, text('span', date, 'modified'), text('span', item.directory ? 'Folder' : size(item.size), 'size'), more);
+    row.addEventListener('click', () => selectItem(item, row));
+    row.addEventListener('dblclick', e => { if (!more.contains(e.target)) openItem(item); });
+    row.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      showMenu(item, row, more, e);
+    });
+    row.addEventListener('keydown', e => {
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        showMenu(item, row, more);
+      } else if (e.target === filename && e.key === 'Enter') {
+        e.preventDefault();
+        openItem(item);
+      }
+    });
     container.append(row);
   }
   $('empty').hidden = entries.length !== 0;
   $('empty-title').textContent = query ? 'No matching files' : data.share ? 'This folder is empty' : 'No shared folders yet';
   $('empty-message').textContent = query ? 'Try another name.' : data.canWrite ? 'Drop files here, or use Upload files to get started.' : data.share ? 'Your account has read-only access to this share.' : 'Enable browser access for a share in the Windows app.';
-  $('count').textContent = entries.length + (entries.length === 1 ? ' item' : ' items') + (selected ? ' · 1 selected' : '');
+  $('count').textContent = entries.length + (entries.length === 1 ? ' item' : ' items');
   controls();
 }
 function breadcrumbs() {
   const root = $('breadcrumbs'); root.replaceChildren();
+  root.hidden = !data.share;
   const button = text('button','Shared folders'); button.addEventListener('click', () => navigate('/')); root.append(button);
   const parts = data.path.split('/').filter(Boolean); let url = '/';
   parts.forEach((part, index) => {
