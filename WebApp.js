@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const paths = {
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z',
   file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8l-5-5Zm0 0v5h5M8 13h8M8 17h5',
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
@@ -31,6 +32,57 @@ let pdfTask = null, pdfDocument = null, pdfPage = 1, pdfRender = null, pdfGenera
 try { view = localStorage.getItem('lan-drive-view') === 'grid' ? 'grid' : 'list'; } catch (_) {}
 const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
 let favourites = [], favouritesUser = null;
+const recentKey = user => 'lan-drive-recent:' + user.toLowerCase();
+function recentItems(user) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(recentKey(user)) || '[]');
+    return saved.filter(item => item && typeof item.name === 'string' &&
+      typeof item.url === 'string' && /^\/(?!\/)[^\\?#\s]+$/.test(item.url) &&
+      new URL(item.url, location.origin).pathname === item.url &&
+      typeof item.directory === 'boolean' && item.directory === item.url.endsWith('/')).slice(0, 20);
+  } catch (_) { return []; }
+}
+function saveRecent(user, items) {
+  try {
+    if (items.length) localStorage.setItem(recentKey(user), JSON.stringify(items.slice(0, 20)));
+    else localStorage.removeItem(recentKey(user));
+  } catch (_) { notify('Could not update recent items in this browser.'); }
+}
+function remember(item, user) {
+  if (!user || item.url === '/') return;
+  const others = recentItems(user).filter(entry => entry.url !== item.url);
+  saveRecent(user, [{name:item.name, url:item.url, directory:item.directory}, ...others]);
+}
+function renderRecent() {
+  const list = $('recent-list'), user = data.user, items = recentItems(user);
+  list.replaceChildren();
+  $('recent-clear').hidden = !items.length;
+  if (!items.length) list.append(text('p', 'Open a folder or file to see it here.'));
+  for (const item of items) {
+    const row = text('div', '', 'recent-row');
+    const open = text('button', '', 'recent-open');
+    const label = text('span', item.name);
+    let path = item.url;
+    try { path = decodeURIComponent(path); } catch (_) {}
+    label.append(text('small', path)); open.title = path;
+    open.append(icon(item.directory ? 'folder' : 'file'), label);
+    open.addEventListener('click', () => {
+      $('recents').close();
+      if (item.directory) navigate(item.url);
+      else navigate(item.url.slice(0, item.url.lastIndexOf('/') + 1), item);
+    });
+    const remove = text('button', '×', 'recent-remove');
+    remove.setAttribute('aria-label', 'Remove from recent: ' + item.name);
+    remove.addEventListener('click', () => {
+      saveRecent(user, recentItems(user).filter(entry => entry.url !== item.url));
+      renderRecent();
+    });
+    row.append(open, remove); list.append(row);
+  }
+}
+$('recent').addEventListener('click', () => { renderRecent(); $('recents').showModal(); });
+$('recent-close').addEventListener('click', () => $('recents').close());
+$('recent-clear').addEventListener('click', () => { saveRecent(data.user, []); renderRecent(); });
 function favouriteTarget() {
   return selected?.directory ? selected : data?.share ? {name:data.name, url:data.path} : null;
 }
@@ -76,6 +128,7 @@ $('favourite').addEventListener('click', () => {
 function notify(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 6500); }
 function size(value) { if (value == null) return '—'; if (value < 1024) return value + ' B'; const units = ['KB','MB','GB']; let i = -1; do { value /= 1024; i++; } while (value >= 1024 && i < 2); return value.toFixed(value < 10 ? 1 : 0) + ' ' + units[i]; }
 function controls() {
+  $('recent').disabled = busy || loading || !data;
   const target = favouriteTarget();
   const saved = !!target && favourites.some(item => item.url === target.url);
   $('favourite').disabled = !target || busy || loading;
@@ -146,7 +199,11 @@ function breadcrumbs() {
     else { const crumb = text('button', decodeURIComponent(part)); const target = url; crumb.addEventListener('click', () => navigate(target)); root.append(crumb); }
   });
 }
-async function load(path) {
+async function load(path, reopen = null) {
+  const previousUser = data?.user;
+  if ($('recents').open) $('recents').close();
+  $('recent-list').replaceChildren();
+  if ($('preview').open) $('preview').close();
   const id = ++requestId; loading = true; selected = null; data = null; controls();
   favourites = []; favouritesUser = null; $('favourites-list').replaceChildren();
   $('loading').hidden = false; $('files').replaceChildren(); $('empty').hidden = true; $('notice').hidden = true;
@@ -156,6 +213,7 @@ async function load(path) {
     if (id !== requestId) return;
     data = result; $('title').textContent = data.name; document.title = data.name + ' · LAN Drive';
     loadFavourites(data.user);
+    if (!reopen && data.share) remember({name:data.name, url:data.path, directory:true}, data.user);
     $('user').textContent = data.user; $('avatar').textContent = data.user.split('\\').pop().charAt(0).toUpperCase(); $('avatar').title = data.user;
     breadcrumbs(); $('notice').hidden = !data.truncated; $('notice').textContent = 'Showing the first 5,000 items in this folder.';
   } catch (error) {
@@ -164,9 +222,15 @@ async function load(path) {
   } finally {
     if (id === requestId) { loading = false; $('loading').hidden = true; render(); controls(); }
   }
+  // Only reopen a file returned by the current account's fresh folder listing.
+  if (reopen && data && data.user === previousUser) {
+    const file = visibleEntries.find(entry => !entry.directory && entry.url === reopen.url);
+    if (file) openItem(file);
+    else notify('File unavailable in this folder. It may have moved or been deleted.');
+  }
 }
-function navigate(path) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path); }
-function downloadItem(item) { if (busy || item.directory) return; const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); }
+function navigate(path, reopen = null) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path, reopen); }
+function downloadItem(item) { if (busy || item.directory) return; const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); remember(item, data?.user); }
 const PREVIEW_KINDS = { jpg:'image', jpeg:'image', png:'image', gif:'image', webp:'image', bmp:'image', ico:'image', pdf:'pdf', txt:'text',
   mp4:'video', m4v:'video', webm:'video', ogv:'video', mov:'video', mkv:'video', avi:'video', wmv:'video',
   flv:'video', mpg:'video', mpeg:'video', mts:'video', m2ts:'video', ts:'video', '3gp':'video', '3g2':'video', vob:'video',
@@ -247,6 +311,7 @@ async function showPreview() {
       }
     }
     status.hidden = true; content.hidden = false;
+    remember(item, data?.user);
   } catch (error) {
     if (id !== previewRequest || error.name === 'AbortError') return;
     status.hidden = false; status.textContent = error.name === 'EncodingError' ? 'This image cannot be displayed. Use Download to open it.' : error.message;
@@ -255,6 +320,9 @@ async function showPreview() {
 async function playMedia(item, id, controller, kind) {
   const status = $('preview-status'), content = $('preview-content');
   const video = document.createElement(kind);
+  video.addEventListener('loadedmetadata', () => {
+    if (id === previewRequest) remember(item, data?.user);
+  }, {once:true});
   video.controls = true; video.playsInline = true; video.preload = 'metadata';
   video.setAttribute('aria-label', item.name);
   const fail = message => {
@@ -405,7 +473,7 @@ $('search').addEventListener('input', () => { selected = null; render(); });
 $('sort').addEventListener('change', render);
 for (const mode of ['list','grid']) $(mode + '-view').addEventListener('click', () => { view = mode; try { localStorage.setItem('lan-drive-view',mode); } catch (_) {} render(); });
 window.addEventListener('popstate', () => load(location.pathname));
-document.addEventListener('keydown', e => { if (e.key === '/' && !['INPUT','TEXTAREA'].includes(e.target.tagName) && !$('dialog').open && !$('preview').open) { e.preventDefault(); $('search').focus(); } });
+document.addEventListener('keydown', e => { if (e.key === '/' && !['INPUT','TEXTAREA'].includes(e.target.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); $('search').focus(); } });
 let dragging = 0;
 window.addEventListener('dragenter', e => { if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); dragging++; if (data?.canWrite && !busy) { $('drop-overlay').hidden = false; $('drop-folder').textContent = 'Into ' + data.name; } } });
 window.addEventListener('dragover', e => { e.preventDefault(); });

@@ -43,6 +43,16 @@ PDF rendering uses bundled Mozilla PDF.js **6.5.438** (Apache-2.0;
 versioned `pdfjs-dist` npm package. Advanced PDFs requiring external CMaps or
 specialized image codecs may need a local PDF reader.
 
+## Recently opened
+
+Choose **Recent** in LAN Drive to reopen the last 20 folders, file previews
+and requested downloads. The newest item appears first. Use **×** to remove
+an entry or **Clear history** to forget the list. Neither action deletes files.
+
+This browser stores names and paths locally, grouped by Windows account.
+People sharing a browser profile can inspect its local storage. Reopening a
+file checks the current folder listing and uses the usual access permissions.
+
 ## Favourite folders
 
 Select a folder (or open it), then choose **Favourite folder** in the toolbar.
@@ -301,7 +311,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.7.1.exe
+dist/SMB-Share-Manager-Setup-1.8.0.exe
 dist/SHA256SUMS.txt
 ```
 

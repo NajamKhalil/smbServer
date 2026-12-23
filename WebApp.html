@@ -16,7 +16,11 @@
   <aside class="sidebar">
     <button id="upload" class="new-button" disabled><span data-icon="upload"></span> Upload files</button>
     <input id="file-input" type="file" multiple hidden>
-    <nav><button id="home" class="nav-item active"><span data-icon="folder"></span> Shared folders</button><button id="refresh" class="nav-item"><span data-icon="refresh"></span> Refresh</button></nav>
+    <nav>
+      <button id="home" class="nav-item active"><span data-icon="folder"></span> Shared folders</button>
+      <button id="recent" class="nav-item" aria-haspopup="dialog" disabled><span data-icon="clock"></span> Recent</button>
+      <button id="refresh" class="nav-item" aria-label="Refresh"><span data-icon="refresh"></span> Refresh</button>
+    </nav>
     <section class="favourites" aria-labelledby="favourites-title">
       <h2 id="favourites-title">Favourites</h2>
       <div id="favourites-list"></div>
@@ -52,6 +56,12 @@
   <section id="transfer" class="transfer" hidden aria-live="polite"><div><strong id="transfer-title">Uploading</strong><button id="cancel-upload" aria-label="Cancel current upload">Cancel</button></div><p id="transfer-file"></p><progress id="progress" max="100" value="0"></progress></section>
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><p id="dialog-description"></p><label id="dialog-label">Name<input id="dialog-input" autocomplete="off" maxlength="255"></label><div class="dialog-actions"><button id="dialog-cancel" type="button">Cancel</button><button id="dialog-submit" class="primary" type="submit">Save</button></div></form></dialog>
+  <dialog id="recents" aria-labelledby="recent-title">
+    <div class="recent-heading"><h2 id="recent-title">Recently opened</h2><button id="recent-close" aria-label="Close recently opened">×</button></div>
+    <p>Last 20 items for this account in this browser.</p>
+    <div id="recent-list"></div>
+    <button id="recent-clear">Clear history</button>
+  </dialog>
   <dialog id="preview" aria-labelledby="preview-name">
     <header class="preview-bar">
       <button id="preview-close" aria-label="Close preview">×</button>
