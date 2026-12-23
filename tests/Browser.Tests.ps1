@@ -261,6 +261,7 @@ try {
         Set-Acl -LiteralPath $hiddenVideo -AclObject $acl
         Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=status')).Status -eq 403) 'Media jobs bypassed NTFS permissions.'
         Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=thumbnail')).Status -eq 403) 'Thumbnail bypassed NTFS permissions.'
+        $workerStart = Get-Date
         $thumb = MediaRequest ($shareUrl + 'legacy.avi?media=thumbnail')
         Assert ($thumb.Status -eq 200 -and $thumb.Body[0] -eq 255 -and $thumb.Body[1] -eq 216) 'Missing JPEG thumbnail.'
         foreach ($case in @(@('remux.mkv', 'video/mp4'), @('legacy.avi', 'video/webm'), @('voice.wma', 'audio/ogg'))) {
@@ -305,6 +306,9 @@ try {
                 }
             } finally { Set-Acl -LiteralPath $source -AclObject $originalAcl }
         }
+        $popups = Get-WinEvent -FilterHashtable @{LogName='System'; Id=26; StartTime=$workerStart} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'ffmpeg\.exe' -and $_.Message -match '0xc0000142' }
+        Assert (-not $popups) 'FFmpeg startup triggered a Windows application error.'
     } else {
         $status = Request ($shareUrl + 'clip.mp4?media=status')
         Assert (($status.Body | ConvertFrom-Json).state -eq 'error') 'Missing FFmpeg must report an error.'

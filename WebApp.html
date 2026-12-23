@@ -11,6 +11,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MyDrive · SMB Share Manager</title>
   <link rel="stylesheet" href="/?asset=WebApp.css">
+  <script src="/?asset=Launcher.js" defer></script>
   <script src="/?asset=WebApp.js" defer></script>
 </head>
 <body>
@@ -72,6 +73,7 @@
       <select id="photo-kind" aria-label="Media type"><option value="">All media</option><option value="image">Photos</option><option value="video">Videos</option></select>
       <button id="photo-refresh" title="Refresh library" aria-label="Refresh library"><span data-icon="refresh"></span></button>
     </div>
+    <div id="library-scan"></div>
     <p id="photo-status" role="status"></p>
     <div id="timeline"></div>
     </div>
@@ -105,6 +107,7 @@
         </div>
       </div>
       <div id="breadcrumbs" class="breadcrumbs" aria-label="Folder path"></div>
+      <div id="drive-scan"></div>
       <div class="toolbar">
         <div class="actions" id="actions">
           <button id="clear-selection" aria-label="Clear selection" title="Clear selection" hidden><span data-icon="close"></span><strong id="selection-count" aria-live="polite"></strong></button>

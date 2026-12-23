@@ -13,7 +13,7 @@ const { chromium } = require('playwright');
     const errors = [], requests = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('request', req => {
-      if (req.url().includes('list=1')) requests.push(req.headers());
+      if (req.url().includes('list=1') && !req.url().includes('summary=1')) requests.push(req.headers());
       if (req.url().includes('?media=') && !/\.(wav|wma)\?media=/.test(req.url())) errors.push(req.url());
     });
     await page.clock.install();

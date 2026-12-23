@@ -99,9 +99,15 @@ internal sealed class MediaIndexStore : IDisposable
         return Query("SELECT data FROM folders_v1 WHERE scope=? AND folder=? AND stamp=?", scope, folder, stamp);
     }
 
-    public void Save(string scope, string folder, string stamp, string data)
+    public bool Save(string scope, string folder, string stamp, string data)
     {
-        Query("INSERT OR REPLACE INTO folders_v1 VALUES(?,?,?,?,strftime('%s','now'))", scope, folder, stamp, data);
+        lock (gate)
+        {
+            Query("INSERT OR REPLACE INTO folders_v1 VALUES(?,?,?,?,strftime('%s','now'))", scope, folder, stamp, data);
+            // Query closes the connection on a failed write. Never report
+            // memory-only results as available after a restart.
+            return db != IntPtr.Zero;
+        }
     }
 
     public void Forget(string scope, string folder)

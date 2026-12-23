@@ -188,6 +188,14 @@ class Handler(BaseHTTPRequestHandler):
             is_root = path == "/"
             entries = [dict(item, url=path + quote(item["name"], safe="") +
                             ("/" if item["directory"] else "")) for item in folders[path]]
+            if "summary" in args and not is_root:
+                audio = self.headers.get("X-Library-Type") == "audio"
+                videos = (".mp4", ".avi")
+                extensions = (".wav", ".wma") if audio else videos + (".jpg", ".png")
+                media = [e["name"] for e in entries if not e["directory"] and e["name"].endswith(extensions)]
+                return self.reply(200, dict(entries=[e for e in entries if e["directory"]],
+                                            files=len(media), videos=sum(n.endswith(videos) for n in media),
+                                            saved=True, reused=False))
             self.reply(200, dict(name="Shared folders" if is_root else "Project files",
                                 path=path, parent=None if is_root else "/",
                                 share=None if is_root else "Project files",

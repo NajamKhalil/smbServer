@@ -460,7 +460,9 @@ function breadcrumbs() {
     else { const crumb = text('button', decodeURIComponent(part)); const target = url; crumb.addEventListener('click', () => navigate(target)); root.append(crumb); }
   });
 }
+const driveMeter = ScanProgress.meter($('drive-scan'), 'Folder loading');
 async function load(path, reopen = null) {
+  driveMeter.pending();
   const previousUser = data?.user;
   if ($('recents').open) $('recents').close();
   $('recent-list').replaceChildren();
@@ -477,12 +479,14 @@ async function load(path, reopen = null) {
     const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not open folder.');
     if (id !== requestId) return;
     data = result; $('title').textContent = data.name; document.title = data.name + ' · MyDrive';
+    driveMeter.drive(data);
     loadFavourites(data.user);
     if (!reopen && data.share) remember({name:data.name, url:data.path, directory:true}, data.user);
     $('user').textContent = data.user; $('avatar').textContent = data.user.split('\\').pop().charAt(0).toUpperCase(); $('avatar').title = data.user;
     breadcrumbs(); $('notice').hidden = !data.truncated; $('notice').textContent = 'Showing the first 5,000 items in this folder.';
   } catch (error) {
     if (id !== requestId) return;
+    driveMeter.error();
     $('notice').textContent = error.message; $('notice').hidden = false;
   } finally {
     if (id === requestId) { loading = false; $('loading').hidden = true; render(); controls(); }
@@ -1279,20 +1283,22 @@ function startMediaLibrary() {
     timeline.replaceChildren(fragment);
   }
 
+  const meter = ScanProgress.meter($('library-scan'), 'Library scan');
+  const unit = musicApp ? 'track' : tubeApp ? 'video' : 'item';
   let snapshots = new Map(), revision, lastCheck = 0, lastFullCheck = 0;
   async function refresh(force = false) {
     scan?.abort();
     scan = new AbortController();
     const {signal} = scan;
     lastCheck = Date.now();
-    const next = new Map(), queue = [], items = [], bundled = new Map();
+    const next = new Map(), items = [];
     const newest = (a,b) => b.date - a.date || a.url.localeCompare(b.url);
-    let failed = false, limited = false;
+    if (force) meter.pending();
     async function list(url, previous) {
       const headers = {'X-Library':force ? 'refresh' : previous?.version || 'read'};
       if (musicApp) headers['X-Library-Type'] = 'audio';
       const response = await fetch(url + '?list=1', {cache:'no-store', signal, headers});
-      if (response.status === 204 && previous) return previous;
+      if (response.status === 204 && previous) return {...previous, reused:true};
       if (!response.ok) throw new Error('Folder unavailable');
       return response.json();
     }
@@ -1301,6 +1307,7 @@ function startMediaLibrary() {
       root = await list('/');
     } catch {
       if (!signal.aborted) {
+        meter.error();
         status.textContent = 'Could not check shared folders. Retrying shortly.';
         scanning = false;
         revision = null;
@@ -1322,27 +1329,14 @@ function startMediaLibrary() {
     $('avatar').textContent = root.user.split('\\').pop()[0].toUpperCase();
     scanning = true;
     status.textContent = 'Checking shared folders…';
-    for (const entry of root.entries) queue.push({url:entry.url, label:entry.name});
-    async function visit(parent) {
-      try {
-        const listing = bundled.get(parent.url) || await list(parent.url, snapshots.get(parent.url));
-        if (signal.aborted) return;
-        if (listing.folders) {
-          for (const child of listing.folders) bundled.set(child.url, child);
-          delete listing.folders;
+    function accept(listing, parent) {
+      next.set(parent.url, listing);
+      for (const item of listing.entries) {
+        if (item.directory) continue;
+        const kind = previewKind(item);
+        if (musicApp ? kind === 'audio' : kind === 'video' || (!tubeApp && kind === 'image')) {
+          items.push({...item, folder:parent.label, date:new Date(item.modified)});
         }
-        next.set(parent.url, listing);
-        limited ||= listing.truncated;
-        for (const item of listing.entries) {
-          if (item.directory) {
-            queue.push({url:item.url, label:parent.label + ' / ' + item.name});
-          } else if (musicApp ? previewKind(item) === 'audio' :
-            previewKind(item) === 'video' || (!tubeApp && previewKind(item) === 'image')) {
-            items.push({...item, folder:parent.label, date:new Date(item.modified)});
-          }
-        }
-      } catch {
-        if (!signal.aborted) failed = true;
       }
     }
     // Avoid rebuilding the grid and cancelling thumbnails on fast cache hits.
@@ -1355,14 +1349,11 @@ function startMediaLibrary() {
       }
     }
     const firstResults = setTimeout(showFirstResults, 500);
-    for (let i = 0; i < queue.length;) {
-      const batch = queue.slice(i, i + 3);
-      i += batch.length;
-      await Promise.all(batch.map(visit));
-      if (signal.aborted) return;
-      if (i < queue.length && performance.now() - started >= 500) showFirstResults();
-    }
+    const {queue, stats} = await ScanProgress.walk(root, signal,
+      url => list(url, snapshots.get(url)), accept, s => meter.update(s, items.length, unit),
+      () => { if (performance.now() - started >= 500) showFirstResults(); });
     clearTimeout(firstResults);
+    if (signal.aborted) return;
     const selected = folder.value;
     folder.length = 1;
     for (const entry of queue) folder.add(new Option(entry.label, entry.url));
@@ -1370,8 +1361,8 @@ function startMediaLibrary() {
     snapshots = next;
     revision = stamp;
     lastFullCheck = Date.now();
-    skipped = failed;
-    truncated = limited;
+    skipped = !!stats.failed;
+    truncated = !!stats.limited;
     scanning = false;
     items.sort(newest);
     const unchanged = sameUser && !force && selected === folder.value && items.length === library.length &&

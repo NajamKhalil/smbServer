@@ -72,8 +72,9 @@ try {
     Close-TestLibrary
     Open-TestLibrary 'account-a|share'
     $parent = $serializer.Deserialize('{"Entries":[{"name":"unchanged","directory":true,"url":"/share/unchanged/"},{"name":"added","directory":true,"url":"/share/added/"}]}', $snapshotType)
-    $batch = [WebFolderServer].GetMethod('CachedChildren',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,[object[]]@($index, [string]$share, $parent))
+    $batch = [WebFolderServer].GetMethod('CachedChildren',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,[object[]]@($index, [string]$share, $parent, $true))
     Assert ($batch.Count -eq 1 -and $batch[0].url -eq '/share/unchanged/') 'Incorrect cached child listings.'
+    Assert ($batch[0].saved -and $batch[0].reused -and $batch[0].files -eq 1 -and $batch[0].entries.Count -eq 0) 'Incorrect SQLite scan summary.'
     $restored = Read-TestFolder $paths[0]
     Assert ($restored.Entries[0].name -eq $name) 'Failed to restore a cached folder after restart.'
     Assert ($restored.Entries[0].url -eq ('/share/unchanged/' + [uri]::EscapeDataString($name))) 'URL was not rebuilt.'

@@ -275,6 +275,15 @@ AC3, DTS, APE, MKA, M4B, AU, CAF, and WV files. Only audio files and
 subfolders count toward its 5,000-entry limit per folder. The player uses
 the same local conversion fallback as MyDrive for unsupported audio.
 
+The launcher checks the accessible folders for media counts without requesting
+thumbnails or playback. MyPhotos and MyTube share one traversal and MyMusic
+checks audio separately. MyDrive loads the current folder on demand. Progress
+counts folders checked against those discovered so far. **Saved** counts
+listings stored in SQLite. **Reused** counts cache hits from memory or disk
+and can overlap with saved listings. Skipped or limited folders make the scan
+partial. Leaving the page stops the scan. Completed saves survive a restart,
+but folder permissions and timestamps still need checking.
+
 All three media apps share a SQLite index at
 `%ProgramData%\SMB Share Manager\media-index.sqlite`. The index stores
 folder and media metadata separately for each Windows account and share.
@@ -399,7 +408,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.15.1.exe
+dist/SMB-Share-Manager-Setup-1.15.2.exe
 dist/SHA256SUMS.txt
 ```
 

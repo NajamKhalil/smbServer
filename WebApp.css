@@ -410,3 +410,27 @@ dialog{background:var(--surface);border:0;border-radius:18px;box-shadow:0 20px 8
   .now-track strong{font-size:13px}
   .music-options button{padding:6px}
 }
+
+/* Folder status on app cards and in the current library */
+.scan-progress{display:grid;gap:7px;margin:14px 0;color:var(--muted);font-size:12px;line-height:1.45}
+.scan-progress strong{font-size:13px;font-weight:500;color:#edf1f7}
+.scan-progress progress{width:100%;height:5px;border:0;border-radius:6px;overflow:hidden;accent-color:var(--meter,var(--blue))}
+.scan-progress progress[value]{appearance:none;background:#ffffff1a}
+.scan-progress progress[value]::-webkit-progress-bar{background:transparent}
+.scan-progress progress[value]::-webkit-progress-value{background:var(--meter,var(--blue));border-radius:6px}
+.scan-progress progress::-moz-progress-bar{background:var(--meter,var(--blue))}
+.scan-progress.warning{--meter:#ffbf70;color:#ffcf93}
+.photos{--meter:#88e3c9}
+.tube,.tube-app{--meter:#ff8693}
+.music,.music-app{--meter:#d7a5ff}
+.app-card .scan-progress{grid-column:1/-1;margin:18px 12px 0;padding-top:15px;border-top:1px solid #ffffff14}
+.scan-note{font-size:13px;line-height:1.6;color:var(--muted);margin:24px 4px}
+@media(min-width:851px){
+  .app-card{display:flex;flex-direction:column}
+  .app-card p{flex:1}
+  .app-card .scan-progress{min-height:88px}
+  #drive-scan,#library-scan{grid-template-columns:auto minmax(70px,1fr) auto;align-items:center;gap:14px}
+}
+@media(max-width:850px){
+  .app-card .scan-progress{margin:10px 8px 4px;padding-top:10px;gap:4px}
+}

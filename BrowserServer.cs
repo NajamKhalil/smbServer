@@ -393,22 +393,13 @@ internal static class MediaTools
             if (!DuplicateTokenEx(identity.Token, 0x02000000, IntPtr.Zero, 2, 1, out token))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             int exitCode;
-            ExecuteTool(token, tool, arguments, onOutput, onError, timeoutMs, out timedOut, out exitCode);
-            if (timedOut || exitCode != StatusDllInitFailed) return exitCode;
-            // A fresh logon session cannot open the desktop inherited from this
-            // process until its user SID is added to the window station and desktop
-            // DACLs. Grant that for the life of the process, then retry once.
-            string sid = identity.User.Value;
-            bool granted = DesktopAccess.Acquire(identity.User);
-            try
-            {
-                ExecuteTool(token, tool, arguments, onOutput, onError, timeoutMs, out timedOut, out exitCode);
-                return exitCode;
-            }
-            finally
-            {
-                if (granted) DesktopAccess.Release(sid);
-            }
+            // DLL initialization happens before FFmpeg can report an error on
+            // stderr. Preparing its desktop after a failed launch is too late.
+            using (var desktop = new MediaDesktop(token))
+                ExecuteTool(token, desktop.Name, tool, arguments, onOutput, onError, timeoutMs, out timedOut, out exitCode);
+            if (exitCode == StatusDllInitFailed)
+                throw new Win32Exception(exitCode, "Windows could not initialize FFmpeg (0xc0000142).");
+            return exitCode;
         }
         finally
         {
@@ -416,7 +407,7 @@ internal static class MediaTools
         }
     }
 
-    private static void ExecuteTool(IntPtr token, string tool, string arguments,
+    private static void ExecuteTool(IntPtr token, string desktop, string tool, string arguments,
         Action<string> onOutput, Action<string> onError, int timeoutMs, out bool timedOut, out int exitCode)
     {
         timedOut = false;
@@ -442,6 +433,7 @@ internal static class MediaTools
             SetHandleInformation(errWrite, 1, 1);
             var startup = new StartupInfo();
             startup.cb = Marshal.SizeOf(typeof(StartupInfo));
+            startup.lpDesktop = desktop;
             startup.dwFlags = 0x100;
             startup.hStdInput = inRead;
             startup.hStdOutput = outWrite;
@@ -622,22 +614,22 @@ internal static class MediaTools
     }
 }
 
-// A process started in a fresh logon session cannot open the window station and
-// desktop inherited from this process unless its user SID appears in their DACLs.
-// Access is added for the lifetime of the media process and removed afterwards.
-internal static class DesktopAccess
+// Media workers use a private desktop, never the user's interactive desktop.
+// Scope window station access to the worker logon, not the whole account.
+internal sealed class MediaDesktop : IDisposable
 {
     private const int SeWindowObject = 7;
     private const uint DaclSecurityInformation = 0x00000004;
     private const uint ReadControl = 0x00020000;
     private const uint WriteDac = 0x00040000;
-    private const int WinstaAccessMask = 0x000F037F;
-    private const int DesktopAccessMask = 0x000F01FF;
-    private const int WindowStationFlag = 1;
-    private const int DesktopFlag = 2;
+    // READ_CONTROL, WINSTA_ENUMDESKTOPS, READATTRIBUTES and ACCESSGLOBALATOMS.
+    private const int WinstaAccessMask = 0x00020023;
     private static readonly object Sync = new object();
     private static readonly Dictionary<string, int> Counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<string, int> Added = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private readonly SecurityIdentifier logon;
+    private IntPtr station, desktop;
+    private bool acquired;
+    public readonly string Name;
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetProcessWindowStation();
@@ -648,7 +640,12 @@ internal static class DesktopAccess
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr OpenWindowStation(string name, bool inherit, uint access);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr OpenDesktop(string name, uint flags, bool inherit, uint access);
+    private static extern IntPtr CreateDesktopEx(string name, IntPtr device, IntPtr mode, uint flags,
+        uint access, IntPtr attributes, uint heapKB, IntPtr reserved);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int info, IntPtr buffer, int size, out int required);
     [DllImport("user32.dll")]
     private static extern bool CloseWindowStation(IntPtr handle);
     [DllImport("user32.dll")]
@@ -672,72 +669,80 @@ internal static class DesktopAccess
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
 
-    public static bool Acquire(SecurityIdentifier sid)
+    private static SecurityIdentifier LogonSid(IntPtr token)
     {
-        lock (Sync)
-        {
-            string key = sid.Value;
-            int count;
-            if (Counts.TryGetValue(key, out count)) { Counts[key] = count + 1; return true; }
-            int flags = 0;
-            WithDesktopObjects(delegate(IntPtr winsta, IntPtr desktop)
-            {
-                try
-                {
-                    if (Modify(winsta, WinstaAccessMask, sid, true)) flags |= WindowStationFlag;
-                    if (Modify(desktop, DesktopAccessMask, sid, true)) flags |= DesktopFlag;
-                }
-                catch
-                {
-                    if ((flags & WindowStationFlag) != 0) Modify(winsta, WinstaAccessMask, sid, false);
-                    throw;
-                }
-            });
-            if (flags == 0) return false;
-            Added[key] = flags;
-            Counts[key] = 1;
-            return true;
-        }
-    }
-
-    public static void Release(string sidText)
-    {
-        lock (Sync)
-        {
-            int count;
-            if (!Counts.TryGetValue(sidText, out count)) return;
-            if (count > 1) { Counts[sidText] = count - 1; return; }
-            Counts.Remove(sidText);
-            int flags;
-            if (!Added.TryGetValue(sidText, out flags)) return;
-            Added.Remove(sidText);
-            var sid = new SecurityIdentifier(sidText);
-            try
-            {
-                WithDesktopObjects(delegate(IntPtr winsta, IntPtr desktop)
-                {
-                    if ((flags & WindowStationFlag) != 0) Modify(winsta, WinstaAccessMask, sid, false);
-                    if ((flags & DesktopFlag) != 0) Modify(desktop, DesktopAccessMask, sid, false);
-                });
-            }
-            catch (Exception) { }
-        }
-    }
-
-    private static void WithDesktopObjects(Action<IntPtr, IntPtr> action)
-    {
-        string winstaName = ObjectName(GetProcessWindowStation());
-        string desktopName = ObjectName(GetThreadDesktop(GetCurrentThreadId()));
-        IntPtr winsta = OpenWindowStation(winstaName, false, ReadControl | WriteDac);
-        if (winsta == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        // TokenLogonSid returns a TOKEN_GROUPS with one SID_AND_ATTRIBUTES.
+        const int TokenLogonSid = 28;
+        int size;
+        GetTokenInformation(token, TokenLogonSid, IntPtr.Zero, 0, out size);
+        if (size == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        IntPtr buffer = Marshal.AllocHGlobal(size);
         try
         {
-            IntPtr desktop = OpenDesktop(desktopName, 0, false, ReadControl | WriteDac);
-            if (desktop == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-            try { action(winsta, desktop); }
-            finally { CloseDesktop(desktop); }
+            if (!GetTokenInformation(token, TokenLogonSid, buffer, size, out size))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (Marshal.ReadInt32(buffer) != 1) throw new Win32Exception("Missing FFmpeg logon SID.");
+            return new SecurityIdentifier(Marshal.ReadIntPtr(buffer, IntPtr.Size));
         }
-        finally { CloseWindowStation(winsta); }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    public MediaDesktop(IntPtr token)
+    {
+        logon = LogonSid(token);
+        string stationName = ObjectName(GetProcessWindowStation());
+        string desktopName = "SmbMedia-" + Guid.NewGuid().ToString("N");
+        Name = stationName + "\\" + desktopName;
+        try
+        {
+            IntPtr original = GetThreadDesktop(GetCurrentThreadId());
+            if (original == IntPtr.Zero) throw new Win32Exception("Worker desktop unavailable.");
+            // READ_CONTROL and WRITE_DAC require DESKTOP_READOBJECTS and
+            // DESKTOP_WRITEOBJECTS. Creation also requires DESKTOP_CREATEWINDOW.
+            desktop = CreateDesktopEx(desktopName, IntPtr.Zero, IntPtr.Zero, 0,
+                ReadControl | WriteDac | 0x83, IntPtr.Zero, 1024, IntPtr.Zero);
+            if (desktop == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (GetThreadDesktop(GetCurrentThreadId()) != original && !SetThreadDesktop(original))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            Modify(desktop, 0x000200C7, logon, true);
+
+            station = OpenWindowStation(stationName, false, ReadControl | WriteDac);
+            if (station == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            lock (Sync)
+            {
+                int count;
+                if (Counts.TryGetValue(logon.Value, out count) || Modify(station, WinstaAccessMask, logon, true))
+                {
+                    Counts[logon.Value] = count + 1;
+                    acquired = true;
+                }
+            }
+        }
+        catch { Dispose(); throw; }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (acquired)
+            {
+                lock (Sync)
+                {
+                    acquired = false;
+                    if (--Counts[logon.Value] == 0)
+                    {
+                        Counts.Remove(logon.Value);
+                        Modify(station, WinstaAccessMask, logon, false);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (desktop != IntPtr.Zero) { CloseDesktop(desktop); desktop = IntPtr.Zero; }
+            if (station != IntPtr.Zero) { CloseWindowStation(station); station = IntPtr.Zero; }
+        }
     }
 
     private static string ObjectName(IntPtr handle)
@@ -778,7 +783,8 @@ internal static class DesktopAccess
             {
                 CommonAce existing = acl[i] as CommonAce;
                 if (existing != null && existing.AceQualifier == AceQualifier.AccessAllowed &&
-                    existing.AccessMask == accessMask && existing.SecurityIdentifier.Equals(sid))
+                    (existing.AceFlags & AceFlags.InheritOnly) == 0 &&
+                    (existing.AccessMask & accessMask) == accessMask && existing.SecurityIdentifier.Equals(sid))
                     return false;
             }
             acl.InsertAce(acl.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed,
@@ -883,6 +889,8 @@ public sealed class WebFolderServer : IDisposable
         public DateTime Created = DateTime.UtcNow;
         [ScriptIgnore]
         public string Stamp;
+        [ScriptIgnore]
+        public bool Saved;
     }
 
     private sealed class LibraryIndex : IDisposable
@@ -992,6 +1000,7 @@ public sealed class WebFolderServer : IDisposable
                 catch (InvalidOperationException) { return null; }
                 catch (UnauthorizedAccessException) { return null; }
                 result.Stamp = stamp;
+                result.Saved = true;
                 Remember(path, result);
                 VerifyMetadata(path, result);
                 return result;
@@ -1057,7 +1066,7 @@ public sealed class WebFolderServer : IDisposable
                 value.Stamp = stamp;
                 Remember(path, value);
                 if (store != null)
-                    store.Save(scope, path.ToUpperInvariant(), stamp, Serializer().Serialize(value));
+                    value.Saved = store.Save(scope, path.ToUpperInvariant(), stamp, Serializer().Serialize(value));
             }
         }
         public void Dispose()
@@ -1098,7 +1107,7 @@ public sealed class WebFolderServer : IDisposable
 
     // Bundle small, already indexed subfolders into the first response. A cache
     // miss or a denied folder falls back to the normal per-folder request.
-    private static List<object> CachedChildren(LibraryIndex index, string root, FolderSnapshot first)
+    private static List<object> CachedChildren(LibraryIndex index, string root, FolderSnapshot first, bool summary)
     {
         var results = new List<object>();
         var pending = new Queue<KeyValuePair<string, FolderSnapshot>>();
@@ -1119,8 +1128,7 @@ public sealed class WebFolderServer : IDisposable
                         var cached = index.Get(path, child.url, LibraryIndex.Stamp(path));
                         if (cached == null || cached.Entries.Count > remaining) continue;
                         remaining -= cached.Entries.Count;
-                        results.Add(new { url = child.url, entries = cached.Entries, truncated = cached.Truncated,
-                            version = cached.Version });
+                        results.Add(LibraryListing(child.url, cached, true, summary, null));
                         pending.Enqueue(new KeyValuePair<string, FolderSnapshot>(path, cached));
                     }
                 }
@@ -1130,6 +1138,26 @@ public sealed class WebFolderServer : IDisposable
             }
         }
         return results;
+    }
+
+    // The launcher only needs child folders and counts. Avoid transferring
+    // filenames, thumbnails or file contents just to display scan progress.
+    private static object LibraryListing(string url, FolderSnapshot snapshot, bool reused, bool summary, List<object> folders)
+    {
+        var entries = snapshot.Entries;
+        int files = 0, videos = 0;
+        if (summary)
+        {
+            entries = new List<LibraryEntry>();
+            foreach (var item in snapshot.Entries)
+            {
+                if (item.directory) { entries.Add(item); continue; }
+                files++;
+                if (LibraryVideo.IsMatch(Path.GetExtension(item.name))) videos++;
+            }
+        }
+        return new { url = url, entries = entries, truncated = snapshot.Truncated, version = snapshot.Version,
+            saved = snapshot.Saved, reused = reused, files = files, videos = videos, folders = folders };
     }
     private readonly HttpListener listener = new HttpListener();
     private MediaIndexStore mediaIndex;
@@ -1554,6 +1582,7 @@ public sealed class WebFolderServer : IDisposable
                 string parent = parts.Count == 0 ? "/" : ShareUrl(grant);
                 for (int i = 0; i < parts.Count - 1; i++) parent += Uri.EscapeDataString(parts[i]) + "/";
                 string library = context.Request.Headers["X-Library"];
+                bool summary = context.Request.QueryString["summary"] == "1";
                 bool audioOnly = library != null && context.Request.Headers["X-Library-Type"] == "audio";
                 LibraryIndex index = library == null ? null : IndexFor(grant, audioOnly);
                 long before = index == null ? 0 : index.Revision;
@@ -1564,8 +1593,8 @@ public sealed class WebFolderServer : IDisposable
                     if (cached != null)
                     {
                         if (library == cached.Version) { response.StatusCode = 204; return; }
-                        Json(context, 200, new { entries = cached.Entries, truncated = cached.Truncated,
-                            version = cached.Version, folders = library == "read" ? CachedChildren(index, path, cached) : null });
+                        var children = library == "read" ? CachedChildren(index, path, cached, summary) : null;
+                        Json(context, 200, LibraryListing(url, cached, true, summary, children));
                         return;
                     }
                 }
@@ -1600,7 +1629,7 @@ public sealed class WebFolderServer : IDisposable
                 {
                     var result = new FolderSnapshot { Entries = entries, Truncated = truncated };
                     if (index != null) index.Put(path, before, stamp, result);
-                    Json(context, 200, new { entries = entries, truncated = truncated, version = result.Version });
+                    Json(context, 200, LibraryListing(url, result, false, summary, null));
                     return;
                 }
                 Json(context, 200, new { name = parts.Count == 0 ? grant.Name : parts[parts.Count - 1],
@@ -1817,6 +1846,7 @@ public sealed class WebFolderServer : IDisposable
     };
 
     private const string VideoExtensions = "mp4|m4v|webm|ogv|mov|mkv|avi|wmv|flv|mpg|mpeg|mts|m2ts|ts|3gp|3g2|vob|asf|divx|f4v|mxf|rm|rmvb|ogm|dv";
+    private static readonly Regex LibraryVideo = new Regex(@"^\.(" + VideoExtensions + ")$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex LibraryMedia = new Regex(@"^\.(jpg|jpeg|png|gif|webp|bmp|ico|" + VideoExtensions + ")$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex LibraryAudio = new Regex(@"^\.(mp3|wav|wave|m4a|aac|flac|ogg|oga|opus|weba|wma|aiff|aif|amr|ac3|dts|ape|mka|m4b|au|caf|wv)$",
@@ -1827,7 +1857,7 @@ public sealed class WebFolderServer : IDisposable
         string mode = context.Request.QueryString["media"];
         if (mode == "thumbnail")
         {
-            if (!Regex.IsMatch(Path.GetExtension(path), @"^\.(" + VideoExtensions + ")$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            if (!LibraryVideo.IsMatch(Path.GetExtension(path)))
             { context.Response.StatusCode = 415; return; }
             using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
