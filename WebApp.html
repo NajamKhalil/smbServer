@@ -27,6 +27,34 @@
     </section>
     <div class="sidebar-note"><span data-icon="shield"></span><strong>Your files. Your network.</strong><p>Stored on your PC.<br>Protected by your Windows account.</p><span id="user"></span></div>
   </aside>
+  <main id="photos" hidden>
+    <section id="watch" hidden aria-labelledby="watch-title">
+      <button id="back-videos">← All videos</button>
+      <div class="watch-stage">
+        <p id="watch-status" role="status"></p>
+        <div id="watch-content"></div>
+      </div>
+      <h1 id="watch-title"></h1>
+      <div class="watch-info">
+        <span id="watch-details"></span>
+        <button id="watch-save" aria-pressed="false"></button>
+        <a id="watch-download"><span data-icon="download"></span>Download</a>
+      </div>
+    </section>
+    <div id="media-feed">
+    <div class="photo-tools">
+      <h1>Library</h1>
+      <label id="autoplay-label" hidden><input type="checkbox" id="autoplay"> Autoplay</label>
+      <button id="tube-saved" aria-pressed="false" hidden><span data-icon="clock"></span>Watch later</button>
+      <select id="tube-sort" aria-label="Sort videos" hidden><option value="new">Newest first</option><option value="old">Oldest first</option><option value="name">Title A–Z</option></select>
+      <select id="photo-folder" aria-label="Folder"><option value="">All folders</option></select>
+      <select id="photo-kind" aria-label="Media type"><option value="">All media</option><option value="image">Photos</option><option value="video">Videos</option></select>
+      <button id="photo-refresh" title="Refresh library" aria-label="Refresh library"><span data-icon="refresh"></span></button>
+    </div>
+    <p id="photo-status" role="status"></p>
+    <div id="timeline"></div>
+    </div>
+  </main>
   <main id="drop-zone">
     <section class="workspace">
       <div class="heading">

@@ -231,7 +231,21 @@ No SMB client is needed on the other device:
 Open `https://192.168.1.20:8443/` to see the app launcher. Replace the example IP
 with your PC's address or hostname. **MyDrive** (`/Mydrive`) lists the shares
 available to your account. Use **All apps** to return to the launcher.
-**MyPhotos** (`/MyPhotos`) and **MyTube** (`/MyTube`) are placeholders.
+**MyPhotos** (`/MyPhotos`) scans the signed-in account's MyDrive shares and
+subfolders on open or refresh. It groups supported images and videos by local
+file modification date. Search by file or folder name, filter by folder or
+media type, and open an item to browse or download it. The gallery uses the
+same preview limits and 5,000-entry per-folder listing limit as MyDrive.
+
+**MyTube** (`/MyTube`) shows videos from the same shares and subfolders.
+Search by file or folder name, filter by folder, or sort by date or title.
+Select a video to watch it, download the original, or choose another video
+from **Up next**. Turn on **Autoplay** to play through the remaining results.
+Returning to **All videos** resets the queue. Videos that need conversion
+show a format badge until opened and use MyDrive's playback fallback.
+**Watch later** and resume positions for up to 100 videos are saved in the
+current browser per Windows account. Pausing or leaving a video saves your
+position unless you're within five seconds of the start or end.
 
 Existing direct links such as `https://192.168.1.20:8443/Projects/` still open
 the shared folder. Keep the trailing slash on share links, especially if the

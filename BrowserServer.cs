@@ -1166,7 +1166,8 @@ public sealed class WebFolderServer : IDisposable
                 {
                     if (method == "POST") Reply(context, 405, "Choose a folder", "Changes require a shared folder.");
                     else if (app == "mydrive") ShowShares(context);
-                    else Asset(context, "Launcher.html");
+                    else if (route.Length == 3) response.Redirect(app == "myphotos" ? "/MyPhotos" : "/MyTube");
+                    else Asset(context, "WebApp.html");
                     return;
                 }
             }

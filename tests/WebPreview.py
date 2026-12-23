@@ -141,7 +141,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {})
             self.reply(200, (ROOT / name).read_bytes(),
                        "text/css" if name.endswith(".css") else "text/javascript")
-        elif request.path.rstrip("/").lower() in ("/myphotos", "/mytube") or (not drive and request.path == "/" and "list" not in args):
+        elif request.path.rstrip("/").lower() in ("/myphotos", "/mytube"):
+            self.reply(200, (ROOT / "WebApp.html").read_bytes(), "text/html; charset=utf-8")
+        elif not drive and request.path == "/" and "list" not in args:
             self.reply(200, (ROOT / "Launcher.html").read_bytes(), "text/html; charset=utf-8")
         elif request.path in files and "media" in args:
             media = args["media"][0]

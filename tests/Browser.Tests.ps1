@@ -147,6 +147,8 @@ try {
         Assert ((Request $app).Status -eq 200) "App route failed: $app"
     }
     Assert ((Request '/Mydrive').Body.Contains('WebApp.js')) 'Drive did not load the file browser.'
+    Assert ((Request '/MyPhotos').Body.Contains('WebApp.js')) 'MyPhotos did not load the gallery.'
+    Assert ((Request '/MyTube').Body.Contains('WebApp.js')) 'MyTube did not load the video library.'
     Assert ((Request '/?asset=Launcher.js').Status -eq 200) 'Launcher script missing.'
     Assert ((Request '/?list=1').Body.Contains($grant.Name)) 'Legacy share list unavailable.'
     $index = Request '/Mydrive?list=1'

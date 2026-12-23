@@ -1,7 +1,11 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const driveHome = '/Mydrive';
+const photosApp = location.pathname.toLowerCase() === '/myphotos';
+const tubeApp = location.pathname.toLowerCase() === '/mytube';
 const paths = {
+  play: 'M8 5v14l12-7Z',
+  photo: 'M3 4h18v16H3zM3 16l5-5 4 4 4-5 5 6M15 8h.01',
   apps: 'M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01',
   more: 'M12 5h.01M12 12h.01M12 19h.01',
   close: 'M6 6l12 12M6 18L18 6',
@@ -349,6 +353,7 @@ $('drop-zone').addEventListener('click', e => {
   if (!e.target.closest('.file-row,button,select,.toolbar')) clearSelection();
 });
 document.addEventListener('keydown', e => {
+  if (photosApp || tubeApp) return;
   if (e.defaultPrevented || e.altKey || e.target.closest('input,textarea,select,dialog') || document.querySelector('dialog[open]')) return;
   if (e.ctrlKey || e.metaKey) {
     if (e.key.toLowerCase() === 'a' && visibleEntries.length && !busy && !loading && !marquee) {
@@ -528,7 +533,7 @@ async function showPreview() {
   $('preview-next').disabled = previewIndex === previewItems.length - 1;
   const status = $('preview-status'), content = $('preview-content');
   status.hidden = false; status.textContent = 'Loading preview…'; content.hidden = true;
-  if (kind === 'video' || kind === 'audio') { await playMedia(item, id, controller, kind); return; }
+  if (kind === 'video' || kind === 'audio') { await playMedia(item, controller.signal, kind); return; }
   try {
     const limit = (kind === 'text' ? 2 : 100) * 1024 ** 2;
     if (item.size > limit) throw new Error('This file is too large to preview. Use Download.');
@@ -572,28 +577,28 @@ async function showPreview() {
     status.hidden = false; status.textContent = error.name === 'EncodingError' ? 'This image cannot be displayed. Use Download to open it.' : error.message;
   }
 }
-async function playMedia(item, id, controller, kind) {
-  const status = $('preview-status'), content = $('preview-content');
+async function playMedia(item, signal, kind, player = 'preview') {
+  const status = $(player + '-status'), content = $(player + '-content');
   const video = document.createElement(kind);
   video.addEventListener('loadedmetadata', () => {
-    if (id === previewRequest) remember(item, data?.user);
+    if (!signal.aborted) remember(item, data?.user);
   }, {once:true});
   video.controls = true; video.playsInline = true; video.preload = 'metadata';
   video.setAttribute('aria-label', item.name);
   const fail = message => {
-    if (id !== previewRequest) return;
+    if (signal.aborted) return;
     status.hidden = false; status.textContent = message; content.hidden = true;
   };
   const convert = async () => {
     status.hidden = false; status.textContent = 'Preparing ' + kind + '…'; content.hidden = true;
-    while (id === previewRequest) {
+    while (!signal.aborted) {
       let state;
       try {
-        const response = await fetch(item.url + '?media=status', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
+        const response = await fetch(item.url + '?media=status', {credentials:'same-origin',cache:'no-store',signal});
         if (!response.ok) throw new Error('This media file is no longer available.');
         state = await response.json();
-      } catch (error) { if (id === previewRequest && error.name !== 'AbortError') fail(error.message); return; }
-      if (id !== previewRequest) return;
+      } catch (error) { if (!signal.aborted && error.name !== 'AbortError') fail(error.message); return; }
+      if (signal.aborted) return;
       if (state.state === 'ready') {
         video.dataset.converted = '1';
         video.src = item.url + '?media=converted'; content.hidden = false; status.hidden = true;
@@ -606,7 +611,7 @@ async function playMedia(item, id, controller, kind) {
     }
   };
   video.addEventListener('error', () => {
-    if (id !== previewRequest) return;
+    if (signal.aborted) return;
     if (video.dataset.converted === '1') { fail('This media file cannot be played in this browser. Use Download.'); return; }
     video.dataset.converted = '1';
     convert();
@@ -614,6 +619,7 @@ async function playMedia(item, id, controller, kind) {
   content.append(video);
   if ((kind === 'audio' ? NATIVE_AUDIO : NATIVE_VIDEO).has(extensionOf(item.name))) {
     video.src = item.url + '?media=1'; content.hidden = false; status.hidden = true;
+    if (player === 'watch') video.play().catch(() => {});
   } else {
     await convert();
   }
@@ -738,20 +744,315 @@ $('download').addEventListener('click', () => {
   if (selection.size > 1) notify('Allow multiple downloads in your browser to save all selected items.');
   for (const item of selection) downloadItem(item);
 });
-$('home').addEventListener('click', () => navigate(driveHome));
-document.querySelector('.brand').addEventListener('click', e => { e.preventDefault(); navigate(driveHome); });
-document.querySelector('.all-apps').addEventListener('click', e => {
-  if (busy) { e.preventDefault(); notify('Wait for the current operation to finish.'); }
-});
-$('refresh').addEventListener('click', () => { if (!busy) load(location.pathname); });
-$('search').addEventListener('input', () => { cancelMarquee(); clearSelection(); render(); });
-$('sort').addEventListener('change', render);
-for (const mode of ['list','grid']) $(mode + '-view').addEventListener('click', () => { view = mode; try { localStorage.setItem('lan-drive-view',mode); } catch (_) {} render(); });
-window.addEventListener('popstate', () => load(location.pathname));
 document.addEventListener('keydown', e => { if (e.key === '/' && !['INPUT','TEXTAREA'].includes(e.target.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); $('search').focus(); } });
-let dragging = 0;
-window.addEventListener('dragenter', e => { if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); dragging++; if (data?.canWrite && !busy) { $('drop-overlay').hidden = false; $('drop-folder').textContent = 'Into ' + data.name; } } });
-window.addEventListener('dragover', e => { e.preventDefault(); });
-window.addEventListener('dragleave', e => { e.preventDefault(); if (--dragging <= 0) { dragging = 0; $('drop-overlay').hidden = true; } });
-window.addEventListener('drop', e => { e.preventDefault(); dragging = 0; $('drop-overlay').hidden = true; upload(e.dataTransfer.files); });
-load(location.pathname);
+
+function startDrive() {
+  $('home').addEventListener('click', () => navigate(driveHome));
+  document.querySelector('.brand').addEventListener('click', e => { e.preventDefault(); navigate(driveHome); });
+  document.querySelector('.all-apps').addEventListener('click', e => {
+    if (busy) { e.preventDefault(); notify('Wait for the current operation to finish.'); }
+  });
+  $('refresh').addEventListener('click', () => { if (!busy) load(location.pathname); });
+  $('search').addEventListener('input', () => { cancelMarquee(); clearSelection(); render(); });
+  $('sort').addEventListener('change', render);
+  for (const mode of ['list','grid']) $(mode + '-view').addEventListener('click', () => { view = mode; try { localStorage.setItem('lan-drive-view',mode); } catch (_) {} render(); });
+  window.addEventListener('popstate', () => load(location.pathname));
+  let dragging = 0;
+  window.addEventListener('dragenter', e => { if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); dragging++; if (data?.canWrite && !busy) { $('drop-overlay').hidden = false; $('drop-folder').textContent = 'Into ' + data.name; } } });
+  window.addEventListener('dragover', e => { e.preventDefault(); });
+  window.addEventListener('dragleave', e => { e.preventDefault(); if (--dragging <= 0) { dragging = 0; $('drop-overlay').hidden = true; } });
+  window.addEventListener('drop', e => { e.preventDefault(); dragging = 0; $('drop-overlay').hidden = true; upload(e.dataTransfer.files); });
+  load(location.pathname);
+}
+
+function startMediaLibrary() {
+  const app = tubeApp ? 'MyTube' : 'MyPhotos';
+  document.body.classList.add(tubeApp ? 'tube-app' : 'photos-app');
+  document.title = app + ' · SMB Share Manager';
+  document.querySelector('.sidebar').hidden = $('drop-zone').hidden = true;
+  $('photos').hidden = false;
+  const brand = document.querySelector('.brand');
+  brand.href = '/' + app;
+  brand.setAttribute('aria-label', app + ' home');
+  brand.lastElementChild.textContent = app;
+  brand.firstElementChild.replaceChildren(icon(tubeApp ? 'play' : 'photo'));
+  const search = $('search'), folder = $('photo-folder'), kind = $('photo-kind');
+  search.placeholder = tubeApp ? 'Search videos and folders' : 'Search files and folders';
+  search.setAttribute('aria-label', search.placeholder);
+  const timeline = $('timeline'), status = $('photo-status');
+  const dateLabel = new Intl.DateTimeFormat(undefined, {dateStyle:'full'});
+  const library = [];
+  let scan, scanning, skipped, truncated;
+  const sort = $('tube-sort'), heading = document.querySelector('.photo-tools h1');
+  let playing = null, playback = null;
+  const watched = new Set();
+  let saved = new Set(), positions = new Map(), savedOnly = false;
+  const storageKey = () => 'lan-tube:' + data.user.toLowerCase();
+  function loadVideoState() {
+    saved = new Set();
+    positions = new Map();
+    try {
+      const state = JSON.parse(localStorage.getItem(storageKey()) || '{}');
+      saved = new Set(state.saved);
+      positions = new Map(state.positions);
+    } catch (_) { /* Browsing still works without local storage. */ }
+  }
+  function saveVideoState() {
+    try {
+      localStorage.setItem(storageKey(), JSON.stringify({saved:[...saved], positions:[...positions]}));
+    } catch (_) { notify('Could not save video preferences in this browser.'); }
+  }
+  function updateSaveButton() {
+    const active = saved.has(playing.url);
+    $('watch-save').setAttribute('aria-pressed', active);
+    $('watch-save').textContent = active ? '✓ Saved' : '+ Watch later';
+  }
+  function trackProgress(video, item, signal) {
+    const key = item.url + '|' + item.modified;
+    video.addEventListener('loadedmetadata', () => {
+      const time = positions.get(key);
+      if (!signal.aborted && time > 0 && time < video.duration - 5) video.currentTime = time;
+    }, {signal});
+    function checkpoint() {
+      if (!Number.isFinite(video.duration) || !video.readyState) return;
+      const time = Math.floor(video.currentTime);
+      positions.delete(key);
+      if (!video.ended && time >= 5 && time < video.duration - 5) positions.set(key, time);
+      if (positions.size > 100) positions.delete(positions.keys().next().value);
+      saveVideoState();
+    }
+    video.addEventListener('pause', checkpoint, {signal});
+    window.addEventListener('pagehide', checkpoint, {signal});
+    signal.addEventListener('abort', checkpoint, {once:true});
+  }
+  if (tubeApp) {
+    heading.textContent = 'Videos';
+    kind.hidden = true;
+    sort.hidden = false;
+    sort.onchange = renderLibrary;
+    $('tube-saved').hidden = false;
+    $('tube-saved').onclick = () => {
+      savedOnly = !savedOnly;
+      $('tube-saved').setAttribute('aria-pressed', savedOnly);
+      renderLibrary();
+    };
+    $('watch-save').onclick = () => {
+      if (saved.has(playing.url)) saved.delete(playing.url);
+      else saved.add(playing.url);
+      saveVideoState();
+      updateSaveButton();
+      renderLibrary();
+    };
+    timeline.className = 'video-feed';
+    $('back-videos').onclick = () => {
+      history.replaceState(null, '', location.pathname);
+      watch(null);
+    };
+    window.addEventListener('popstate', () => watchFromHistory());
+  }
+
+  function watchFromHistory() {
+    const item = library.find(entry => entry.url === history.state?.video);
+    if (item || !scanning) watch(item || null);
+  }
+
+  function selectVideo(item) {
+    history.pushState({video:item.url}, '', location.pathname);
+    watch(item);
+  }
+
+  function watch(item) {
+    if (playing === item) return;
+    playback?.abort();
+    const content = $('watch-content');
+    const previous = content.querySelector('video');
+    if (previous) {
+      previous.pause();
+      previous.removeAttribute('src');
+      previous.load();
+    }
+    content.replaceChildren();
+    playing = item;
+    if (item) watched.add(item.url);
+    else watched.clear();
+    $('photos').classList.toggle('watching', !!item);
+    $('watch').hidden = $('autoplay-label').hidden = !item;
+    $('tube-saved').hidden = !!item;
+    heading.textContent = item ? 'Up next' : 'Videos';
+    document.title = item ? item.name + ' · MyTube' : 'MyTube · SMB Share Manager';
+    if (item) {
+      updateSaveButton();
+      $('watch-title').textContent = item.name;
+      $('watch-details').textContent = item.folder + ' · ' + dateLabel.format(item.date) + ' · ' + size(item.size);
+      $('watch-download').href = item.url;
+      $('watch-download').download = item.name;
+      playback = new AbortController();
+      playMedia(item, playback.signal, 'video', 'watch');
+      const video = content.querySelector('video');
+      trackProgress(video, item, playback.signal);
+      video.onended = () => {
+        if ($('autoplay').checked && playing === item && visibleEntries.length) selectVideo(visibleEntries[0]);
+      };
+    }
+    renderLibrary();
+    window.scrollTo(0, 0);
+  }
+
+  // Only request media near the viewport. Never trigger video conversion for a tile.
+  const observer = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!target.isConnected) continue;
+      if (isIntersecting) {
+        target.hidden = false;
+        target.src = target.dataset.src;
+      }
+      else if (target.hasAttribute('src')) {
+        target.removeAttribute('src');
+        if (target.tagName === 'VIDEO') target.load();
+      }
+    }
+  }, {rootMargin:'350px'});
+
+  function thumbnail(item) {
+    const video = previewKind(item) === 'video';
+    const frame = text('span', '', 'media-frame');
+    frame.append(icon(video ? 'play' : 'photo'));
+    if (!video || NATIVE_VIDEO.has(extensionOf(item.name))) {
+      const media = document.createElement(video ? 'video' : 'img');
+      if (video) {
+        media.muted = media.playsInline = true;
+        media.preload = 'metadata';
+        if (tubeApp) media.onloadedmetadata = () => {
+          if (!Number.isFinite(media.duration)) return;
+          const seconds = Math.floor(media.duration);
+          const parts = [Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2,'0'));
+          if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+          frame.querySelector('.play-badge').textContent = parts.join(':');
+        };
+      } else media.alt = '';
+      media.dataset.src = item.url + (video ? '?media=1#t=0.1' : '?preview=1');
+      media.addEventListener('error', () => { if (media.hasAttribute('src')) media.hidden = true; });
+      frame.append(media);
+      observer.observe(media);
+    }
+    if (video) frame.append(text('span', tubeApp ? extensionOf(item.name).toUpperCase() : '▶', 'play-badge'));
+    return frame;
+  }
+
+  function tile(item) {
+    const button = text('button', '', tubeApp ? 'video-card' : 'photo-tile');
+    button.title = item.folder + ' / ' + item.name;
+    button.setAttribute('aria-label', button.title);
+    button.append(thumbnail(item));
+    if (tubeApp) {
+      const info = text('span', '', 'video-info');
+      info.append(text('strong', item.name), text('span', item.folder),
+        text('span', item.date.toLocaleDateString() + ' · ' + size(item.size)));
+      button.append(info);
+      button.onclick = () => selectVideo(item);
+    } else {
+      button.append(text('span', item.name, 'photo-caption'));
+      button.onclick = () => openItem(item);
+    }
+    return button;
+  }
+
+  function renderLibrary() {
+    const query = search.value.trim().toLowerCase();
+    visibleEntries = library.filter(item =>
+      item.url.startsWith(folder.value) && (!kind.value || previewKind(item) === kind.value) &&
+      (item.folder + '/' + item.name).toLowerCase().includes(query));
+    if (tubeApp) {
+      if (savedOnly) visibleEntries = visibleEntries.filter(item => saved.has(item.url));
+      if (sort.value === 'old') visibleEntries.reverse();
+      if (sort.value === 'name') visibleEntries.sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric:true}));
+      if (playing) visibleEntries = visibleEntries.filter(item => !watched.has(item.url));
+    }
+    const count = visibleEntries.length;
+    const empty = playing ? 'No more videos in this queue.' : savedOnly ? 'No saved videos match. Turn off Watch later to browse all videos.' : library.length ? 'No matches. Try another folder or search.' :
+      tubeApp ? 'No videos found.' : 'No photos or videos found.';
+    status.textContent = (scanning ? 'Scanning shared folders… ' : '') +
+      (count ? count + (tubeApp ? (count === 1 ? ' video' : ' videos') :
+        (count === 1 ? ' item' : ' items') + ' · Newest modified first') : scanning ? '' : empty) +
+      (skipped ? ' Some folders could not be read.' : '') +
+      (truncated ? ' Some folders exceeded the 5,000-entry limit.' : '');
+    observer.disconnect();
+    const fragment = document.createDocumentFragment();
+    let lastDay, grid;
+    for (const item of visibleEntries) {
+      if (tubeApp) { fragment.append(tile(item)); continue; }
+      const day = dateLabel.format(item.date);
+      if (day !== lastDay) {
+        lastDay = day;
+        grid = text('div', '', 'photo-grid');
+        fragment.append(text('h2', day), grid);
+      }
+      grid.append(tile(item));
+    }
+    timeline.replaceChildren(fragment);
+  }
+
+  async function refresh() {
+    if (playing) watch(null);
+    scan?.abort();
+    scan = new AbortController();
+    const {signal} = scan;
+    library.length = 0;
+    folder.length = 1;
+    skipped = truncated = false;
+    scanning = true;
+    renderLibrary();
+    const queue = [{url:'/', label:''}];
+    async function visit(parent) {
+      try {
+        const response = await fetch(parent.url + '?list=1', {cache:'no-store', signal});
+        if (!response.ok) throw new Error();
+        const listing = await response.json();
+        if (signal.aborted) return;
+        if (!parent.label) {
+          data = listing;
+          if (tubeApp) loadVideoState();
+          $('avatar').title = listing.user;
+          $('avatar').textContent = listing.user.split('\\').pop()[0].toUpperCase();
+        }
+        truncated ||= listing.truncated;
+        for (const item of listing.entries) {
+          if (item.directory) {
+            const label = parent.label ? parent.label + ' / ' + item.name : item.name;
+            queue.push({url:item.url, label});
+            folder.add(new Option(label, item.url));
+          } else if (previewKind(item) === 'video' || (!tubeApp && previewKind(item) === 'image')) {
+            library.push({...item, folder:parent.label, date:new Date(item.modified)});
+          }
+        }
+      } catch {
+        if (!signal.aborted) skipped = true;
+      }
+    }
+    function display() {
+      library.sort((a,b) => b.date - a.date || a.url.localeCompare(b.url));
+      renderLibrary();
+    }
+    // Bound concurrent listings so navigation and playback can still use the server.
+    let firstResults = true;
+    for (let i = 0; i < queue.length;) {
+      const batch = queue.slice(i, i + 3);
+      i += batch.length;
+      await Promise.all(batch.map(visit));
+      if (signal.aborted) return;
+      if (firstResults && library.length && i < queue.length) {
+        firstResults = false;
+        display();
+      }
+    }
+    scanning = false;
+    display();
+    if (tubeApp) watchFromHistory();
+  }
+  search.oninput = folder.onchange = kind.onchange = renderLibrary;
+  $('photo-refresh').onclick = refresh;
+  refresh();
+}
+
+if (photosApp || tubeApp) startMediaLibrary();
+else startDrive();
