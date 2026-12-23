@@ -1,4 +1,8 @@
 #Requires -Version 5.1
+# SMB Share Manager | Installer.Tests.ps1
+# Author: Najam Khalil
+# Verify installer version, embedded files, and checksum.
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $root 'dist\SMB-Share-Manager-Setup-1.13.0.exe'

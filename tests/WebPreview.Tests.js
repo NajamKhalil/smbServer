@@ -1,3 +1,7 @@
+// SMB Share Manager | WebPreview.Tests.js
+// Author: Najam Khalil
+// Exercise MyDrive interactions against synthetic shared folders.
+
 // Run in the browser console at the synthetic fixture's /Project%20files/ URL.
 // Never run against a real share: exercises UI state with synthetic files.
 (async () => {

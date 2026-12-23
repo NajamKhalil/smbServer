@@ -1,4 +1,8 @@
 #Requires -Version 5.1
+# SMB Share Manager | Build-Installer.ps1
+# Author: Najam Khalil
+# Build the Windows installer and generate its checksum.
+
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'

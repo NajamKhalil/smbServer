@@ -1,3 +1,7 @@
+# SMB Share Manager | WebPreview.py
+# Author: Najam Khalil
+# Serve the local web app test environment.
+
 """Loopback-only UI fixture. All mutations are in memory; no Windows/filesystem access."""
 import json
 import base64

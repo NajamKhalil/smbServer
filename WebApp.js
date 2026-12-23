@@ -1,3 +1,7 @@
+// SMB Share Manager | WebApp.js
+// Author: Najam Khalil
+// Handle file browsing, media discovery, and playback.
+
 'use strict';
 const $ = id => document.getElementById(id);
 const driveHome = '/Mydrive';

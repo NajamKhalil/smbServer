@@ -1,3 +1,7 @@
+// SMB Share Manager | BrowserServer.cs
+// Author: Najam Khalil
+// Serve the web apps and authenticated file and media requests.
+
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;

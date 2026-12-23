@@ -1,3 +1,7 @@
+# SMB Share Manager | Setup.Tests.ps1
+# Author: Najam Khalil
+# Test installation and removal with mocked system operations.
+
 # Run with Windows PowerShell 5.1. Exercises setup in an isolated temp directory,
 # mocking machine-wide operations so no real installation or service changes occur.
 $ErrorActionPreference = 'Stop'

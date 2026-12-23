@@ -1,4 +1,8 @@
 ﻿#Requires -Version 5.1
+# SMB Share Manager | Browser.Tests.ps1
+# Author: Najam Khalil
+# Test authenticated browser access against an isolated SMB share.
+
 # Requires elevation. Creates and removes an isolated Windows account, certificate,
 # HTTPS binding, SMB share and temporary files. Does not add firewall rules or trust certificates.
 $ErrorActionPreference = 'Stop'

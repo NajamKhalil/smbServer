@@ -1,3 +1,7 @@
+# SMB Share Manager | media_fixtures.py
+# Author: Najam Khalil
+# Provide sample media for browser playback tests.
+
 # Tiny generated test clips (1 s, 64x48) for the loopback UI fixture.
 import base64
 

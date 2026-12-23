@@ -1,3 +1,9 @@
+/*
+ * SMB Share Manager | WebApp.css
+ * Author: Najam Khalil
+ * Style the launcher, file browser, gallery, and video player.
+ */
+
 #preview{max-width:none;width:100vw;height:100dvh;max-height:100dvh;margin:0;padding:0;border-radius:0;background:#15181e;color:#f4f6fa}
 #preview[open]{display:flex;flex-direction:column}
 #preview::backdrop{background:#15181e}

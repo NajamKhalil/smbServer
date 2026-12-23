@@ -1,3 +1,7 @@
+// SMB Share Manager | MyPhotos.Tests.js
+// Author: Najam Khalil
+// Test gallery discovery, filtering, and previews.
+
 // Run with Node and Playwright while tests/WebPreview.py serves the loopback fixture.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');

@@ -1,3 +1,7 @@
+// SMB Share Manager | SetupLauncher.cs
+// Author: Najam Khalil
+// Extract the installer payload and run Windows setup.
+
 using System;
 using System.Diagnostics;
 using System.IO;

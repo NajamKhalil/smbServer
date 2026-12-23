@@ -1,4 +1,8 @@
 #Requires -Version 5.1
+# SMB Share Manager | Setup.ps1
+# Author: Najam Khalil
+# Install, update, or remove SMB Share Manager.
+
 [CmdletBinding()]
 param([switch]$Uninstall)
 

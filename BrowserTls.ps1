@@ -1,3 +1,7 @@
+# SMB Share Manager | BrowserTls.ps1
+# Author: Najam Khalil
+# Configure HTTPS certificates and listener bindings.
+
 $script:WebTlsAppId = '{A1D6CF10-1B49-4FC0-AB1B-126D049F90C7}'
 $script:WebTlsState = Join-Path $script:WebConfigDirectory 'https.json'
 

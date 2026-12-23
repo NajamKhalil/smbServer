@@ -1,4 +1,8 @@
-﻿$script:WebServer = $null
+﻿# SMB Share Manager | BrowserAccess.ps1
+# Author: Najam Khalil
+# Manage browser access settings and shared folder grants.
+
+$script:WebServer = $null
 $script:WebGrants = @{}
 $script:WebPort = 8443
 $script:RedirectFirewall = 'SmbShareManager-Browser-Redirect'

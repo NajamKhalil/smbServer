@@ -1,3 +1,7 @@
+# SMB Share Manager | UI.Tests.ps1
+# Author: Najam Khalil
+# Check the desktop forms without changing system settings.
+
 # Construct the actual forms without elevating, showing windows, or changing accounts.
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'

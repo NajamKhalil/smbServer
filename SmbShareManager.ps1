@@ -1,4 +1,8 @@
 #Requires -Version 5.1
+# SMB Share Manager | SmbShareManager.ps1
+# Author: Najam Khalil
+# Run the desktop interface for managing SMB shares.
+
 [CmdletBinding()]
 param([switch]$Check, [switch]$StartMinimized)
 

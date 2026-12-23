@@ -1,3 +1,7 @@
+// SMB Share Manager | Launcher.js
+// Author: Najam Khalil
+// Match launcher routes to app cards.
+
 'use strict';
 
 // Reuse the app's card artwork and name on its placeholder page.

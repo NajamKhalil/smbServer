@@ -1,3 +1,7 @@
+// SMB Share Manager | MyTube.Tests.js
+// Author: Najam Khalil
+// Test video browsing, playback, and saved preferences.
+
 // Run with Node and Playwright while tests/WebPreview.py serves the loopback fixture.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');

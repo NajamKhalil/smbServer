@@ -1,3 +1,7 @@
+# SMB Share Manager | SharingAccount.ps1
+# Author: Najam Khalil
+# Manage Windows accounts used for folder sharing.
+
 function Show-SharingAccount([switch]$ForShare) {
     $dialog = New-Object Windows.Forms.Form
     $dialog.Text = 'SMB username and password'

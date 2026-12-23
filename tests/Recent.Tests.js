@@ -1,3 +1,7 @@
+// SMB Share Manager | Recent.Tests.js
+// Author: Najam Khalil
+// Check recently opened items in MyDrive.
+
 // Run on the WebPreview.py loopback fixture at /Project%20files/.
 (async () => {
   const check = (ok, message) => { if (!ok) throw new Error(message); };

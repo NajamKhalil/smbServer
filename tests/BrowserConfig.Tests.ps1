@@ -1,3 +1,7 @@
+# SMB Share Manager | BrowserConfig.Tests.ps1
+# Author: Najam Khalil
+# Check saved browser access settings.
+
 # Non-destructive regression checks for saved browser configuration.
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'BrowserAccess.ps1')
