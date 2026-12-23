@@ -874,15 +874,11 @@ public sealed class WebFolderServer : IDisposable
             if (Interlocked.Increment(ref active) > 8)
             {
                 Interlocked.Decrement(ref active);
-                context.Response.StatusCode = 503;
-                context.Response.Close();
+                HandleRequest(context, true);
                 continue;
             }
             ThreadPool.QueueUserWorkItem(delegate {
-                try { Serve(context); }
-                catch (Exception) {
-                    try { context.Response.Abort(); } catch (ObjectDisposedException) { }
-                }
+                try { HandleRequest(context, false); }
                 finally { Interlocked.Decrement(ref active); }
             });
         }
@@ -1031,6 +1027,22 @@ public sealed class WebFolderServer : IDisposable
 
     private static string Html(string value) { return WebUtility.HtmlEncode(value); }
 
+    // Both the listener and pool threads must survive a disconnected client.
+    // Abort can itself throw if HTTP.sys has already dropped the connection.
+    private void HandleRequest(HttpListenerContext context, bool busy)
+    {
+        try
+        {
+            if (busy) context.Response.StatusCode = 503;
+            else Serve(context);
+            context.Response.Close();
+        }
+        catch (Exception)
+        {
+            try { context.Response.Abort(); } catch (Exception) { }
+        }
+    }
+
     private void Serve(HttpListenerContext context)
     {
         // Basic credentials are accepted only over TLS and validated by Windows.
@@ -1042,7 +1054,6 @@ public sealed class WebFolderServer : IDisposable
                 context.Response.Redirect(new UriBuilder("https", context.Request.LocalEndPoint.Address.ToString(), httpsPort).Uri.AbsoluteUri);
             else
                 context.Response.StatusCode = 403;
-            context.Response.Close();
             return;
         }
         WindowsIdentity identity;
@@ -1068,7 +1079,6 @@ public sealed class WebFolderServer : IDisposable
         {
             context.Response.StatusCode = 401;
             context.Response.AddHeader("WWW-Authenticate", "Basic realm=\"SMB Share Manager\", charset=\"UTF-8\"");
-            context.Response.Close();
             return;
         }
         try
@@ -1234,7 +1244,6 @@ public sealed class WebFolderServer : IDisposable
         catch (UnauthorizedAccessException) { Reply(context, 403, "Unavailable", "This path cannot be accessed through the browser."); }
         catch (ArgumentException) { Reply(context, 400, "Invalid path", "Use the original browser link."); }
         catch (IOException) { Reply(context, 409, "Unable to change this item", "The name may already exist, the item is busy, or the folder is not empty."); }
-        finally { response.Close(); }
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateDirectoryW")]
