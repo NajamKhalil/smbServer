@@ -6,7 +6,7 @@ $script:RedirectIp = $null
 $script:WebFirewall = 'SmbShareManager-Browser-Private-LAN'
 $script:WebConfigDirectory = Join-Path $env:ProgramData 'SMB Share Manager'
 $script:WebConfig = Join-Path $script:WebConfigDirectory 'browser.json'
-Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs') -ReferencedAssemblies 'System.Web.Extensions.dll'
+Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs') -ReferencedAssemblies 'System.Web.Extensions.dll','System.IO.Compression.dll'
 . (Join-Path $PSScriptRoot 'BrowserTls.ps1')
 
 function Initialize-BrowserConfigDirectory {

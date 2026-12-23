@@ -38,7 +38,7 @@ if ($Check) {
         $null = Get-Command $command -ErrorAction Stop
     }
     Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs') -ReferencedAssemblies 'System.Web.Extensions.dll'
+    Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs') -ReferencedAssemblies 'System.Web.Extensions.dll','System.IO.Compression.dll'
     if (-not (Test-ShareName 'Family Photos') -or (Test-ShareName 'bad\name') -or
         (Test-ShareName 'secret$') -or (Test-ShareName ' ')) {
         throw 'Share-name validation failed.'

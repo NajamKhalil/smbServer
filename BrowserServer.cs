@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -1177,6 +1178,11 @@ public sealed class WebFolderServer : IDisposable
             {
             if (isDirectory)
             {
+                if (context.Request.QueryString["zip"] == "1")
+                {
+                    DownloadFolder(context, path, parts.Count == 0 ? grant.Name : parts[parts.Count - 1]);
+                    return;
+                }
                 if (context.Request.QueryString["list"] != "1") { Asset(context, "WebApp.html"); return; }
                 string url = ShareUrl(grant);
                 foreach (string part in parts) url += Uri.EscapeDataString(part) + "/";
@@ -1244,6 +1250,90 @@ public sealed class WebFolderServer : IDisposable
         catch (UnauthorizedAccessException) { Reply(context, 403, "Unavailable", "This path cannot be accessed through the browser."); }
         catch (ArgumentException) { Reply(context, 400, "Invalid path", "Use the original browser link."); }
         catch (IOException) { Reply(context, 409, "Unable to change this item", "The name may already exist, the item is busy, or the folder is not empty."); }
+    }
+
+    // .NET Framework's ZIP writer reads Position even on a non-seekable output.
+    private sealed class ZipResponseStream : Stream
+    {
+        private readonly Stream output;
+        private long written;
+        public ZipResponseStream(Stream output) { this.output = output; }
+        public override bool CanRead { get { return false; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return true; } }
+        public override long Length { get { return written; } }
+        public override long Position
+        {
+            get { return written; }
+            set { throw new NotSupportedException(); }
+        }
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            output.Write(buffer, offset, count);
+            written += count;
+        }
+        public override void Flush() { output.Flush(); }
+        public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+    }
+
+    private static void DownloadFolder(HttpListenerContext context, string path, string name)
+    {
+        var response = context.Response;
+        response.ContentType = "application/zip";
+        response.Headers["Content-Disposition"] = "attachment; filename=\"folder.zip\"; filename*=UTF-8''" +
+            Uri.EscapeDataString(name + ".zip");
+        if (context.Request.HttpMethod == "HEAD") return;
+        response.SendChunked = true;
+        try
+        {
+            var output = new ZipResponseStream(new BufferedStream(response.OutputStream, 65536));
+            using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true, Encoding.UTF8))
+            {
+                WriteFolder(zip, path, "");
+            }
+            output.Flush();
+        }
+        catch (Exception error)
+        {
+            // Never finish a partial download or append an HTML error to a ZIP stream.
+            // HandleRequest aborts the connection for errors outside the normal HTTP handlers.
+            throw new InvalidOperationException("Folder download interrupted.", error);
+        }
+    }
+
+    // The caller holds DirectoryLocks for this directory for the entire enumeration.
+    private static void WriteFolder(ZipArchive zip, string directory, string prefix)
+    {
+        foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+        {
+            string name = Path.GetFileName(path);
+            if (name.StartsWith(".smb-upload-", StringComparison.OrdinalIgnoreCase)) continue;
+            ValidateName(name);
+            FileAttributes attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+            string relative = prefix + name;
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                using (var locks = new DirectoryLocks(path))
+                {
+                    zip.CreateEntry(relative + "/");
+                    WriteFolder(zip, path, relative + "/");
+                }
+            }
+            else
+            {
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    VerifyOpenedPath(file.SafeFileHandle, path);
+                    var entry = zip.CreateEntry(relative, CompressionLevel.Fastest);
+                    DateTime modified = File.GetLastWriteTime(path);
+                    if (modified.Year >= 1980 && modified.Year <= 2107) entry.LastWriteTime = modified;
+                    using (var output = entry.Open()) file.CopyTo(output);
+                }
+            }
+        }
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateDirectoryW")]

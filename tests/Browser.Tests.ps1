@@ -157,6 +157,24 @@ try {
     $download = Request ($shareUrl + 'hello%20%26%20world.txt')
     Assert ($download.Status -eq 200 -and $download.Body -eq 'download content') 'Download content mismatch.'
     Assert ($download.Headers['Content-Disposition'].StartsWith('attachment;')) 'Files must download as attachments.'
+    $null = New-Item -ItemType Directory -Path (Join-Path $folder 'empty')
+    [IO.File]::WriteAllText((Join-Path $folder '.smb-upload-test'), 'unfinished')
+    $archive = MediaRequest ($shareUrl + '?zip=1')
+    Assert ($archive.Status -eq 200 -and $archive.Headers['Content-Type'] -eq 'application/zip') 'ZIP download failed.'
+    Assert ($archive.Headers['Content-Disposition'].Contains($grant.Name + '.zip')) 'Share ZIP name missing.'
+    $zip = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($archive.Body))
+    try {
+        Assert ($zip.GetEntry('folder/empty/')) 'Empty folder missing from ZIP.'
+        Assert ($zip.GetEntry('hello & world.txt')) 'Root file missing from ZIP.'
+        Assert (-not ($zip.Entries.FullName -match 'junction|smb-upload')) 'ZIP included a junction or partial upload.'
+        $reader = [IO.StreamReader]::new($zip.GetEntry('folder/nested.txt').Open())
+        try { Assert ($reader.ReadToEnd() -eq 'nested content') 'Nested ZIP content mismatch.' }
+        finally { $reader.Dispose() }
+    } finally { $zip.Dispose() }
+    $emptyZip = MediaRequest ($shareUrl + 'folder/empty/?zip=1')
+    $zip = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($emptyZip.Body))
+    try { Assert ($zip.Entries.Count -eq 0) 'Expected a valid empty ZIP.' }
+    finally { $zip.Dispose() }
     $preview = Request ($shareUrl + 'hello%20%26%20world.txt?preview=1')
     Assert ($preview.Status -eq 200 -and $preview.Body -eq 'download content') 'TXT preview failed.'
     Assert ($preview.Headers['Content-Disposition'].StartsWith('attachment;')) 'Raw shared content must stay an attachment.'

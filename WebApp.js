@@ -146,7 +146,8 @@ function controls() {
   const writable = !!data?.canWrite && !busy && !loading;
   $('upload').disabled = $('new-folder').disabled = !writable;
   $('rename').disabled = $('delete').disabled = !writable || !selected;
-  $('download').disabled = !selected || selected.directory || busy || loading;
+  $('download').disabled = !selected || busy || loading;
+  $('download').title = $('download-label').textContent = selected?.directory ? 'Download as ZIP' : 'Download';
   for (const id of ['rename','delete','download','favourite']) $(id).hidden = $(id).disabled;
   $('permission').hidden = !data?.share;
   $('permission').textContent = data?.canWrite ? 'Read / write share' : 'Read-only share';
@@ -193,7 +194,7 @@ function showMenu(item, row, trigger, pointer) {
   if (item.directory || previewKind(item)) {
     action(item.directory ? 'Open' : 'Preview', 'open', () => openItem(item), 'Enter');
   }
-  if (!$('download').disabled) action('Download', 'download', () => $('download').click());
+  if (!$('download').disabled) action($('download').title, 'download', () => $('download').click());
   if (!$('favourite').disabled) action($('favourite-label').textContent, 'star', () => $('favourite').click());
   if (!$('rename').disabled) action('Rename', 'edit', () => $('rename').click(), 'F2');
   if (!$('delete').disabled) {
@@ -348,7 +349,14 @@ async function load(path, reopen = null) {
   }
 }
 function navigate(path, reopen = null) { if (busy) { notify('Wait for the current operation to finish.'); return; } history.pushState(null,'',path); $('search').value = ''; load(path, reopen); }
-function downloadItem(item) { if (busy || item.directory) return; const a = document.createElement('a'); a.href = item.url; a.download = item.name; a.click(); remember(item, data?.user); }
+function downloadItem(item) {
+  if (busy || loading) return;
+  const a = document.createElement('a');
+  a.href = item.url + (item.directory ? '?zip=1' : '');
+  a.download = item.name + (item.directory ? '.zip' : '');
+  a.click();
+  remember(item, data?.user);
+}
 const PREVIEW_KINDS = { jpg:'image', jpeg:'image', png:'image', gif:'image', webp:'image', bmp:'image', ico:'image', pdf:'pdf', txt:'text',
   mp4:'video', m4v:'video', webm:'video', ogv:'video', mov:'video', mkv:'video', avi:'video', wmv:'video',
   flv:'video', mpg:'video', mpeg:'video', mts:'video', m2ts:'video', ts:'video', '3gp':'video', '3g2':'video', vob:'video',

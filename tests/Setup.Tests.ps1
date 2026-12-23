@@ -98,7 +98,7 @@ try {
     Assert ($script:registeredTask.Principal.RunLevel -eq 1) 'Task must run elevated.'
     Assert ($script:registeredTask.Action.Arguments -like '*-StartMinimized') 'Startup must open in the tray.'
     Assert ($script:registeredTask.Settings.ExecutionTimeLimit -eq 'PT0S') 'Task must not expire after three days.'
-    Assert ($script:registry.DisplayVersion -eq '1.9.0') 'Uninstall registration missing.'
+    Assert ($script:registry.DisplayVersion -eq '1.10.0') 'Uninstall registration missing.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testMenu 'SMB Share Manager.lnk')) 'Start menu shortcut missing.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'SmbShareManager.ps1')) 'App was not copied.'
     & $setup

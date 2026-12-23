@@ -27,7 +27,11 @@ having to configure each share through Windows administration tools.
 ## Web previews
 
 Right-click a file or folder, use its three-dot button, or press Shift+F10 to
-see available actions. Delete asks for confirmation and permanently removes the
+see available actions. Choose **Download** to save a file directly or **Download
+as ZIP** to save a folder or share with its subfolders, including empty folders.
+ZIP downloads skip junctions, symbolic links and in-progress uploads. If a file
+cannot be read, the download stops to avoid delivering an incomplete archive.
+Delete asks for confirmation and permanently removes the
 item from the PC. Only empty folders can be deleted.
 
 Double-click a supported file, press Enter on its row, or choose **Preview**
@@ -315,7 +319,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.9.0.exe
+dist/SMB-Share-Manager-Setup-1.10.0.exe
 dist/SHA256SUMS.txt
 ```
 

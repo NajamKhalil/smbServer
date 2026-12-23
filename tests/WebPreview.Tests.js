@@ -8,7 +8,18 @@
   const menuLabels = () => Array.from($('item-menu').querySelectorAll('button'), button => button.childNodes[1].textContent);
   await load('/');
   rowFor('Project files').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
-  assert(menuLabels().join(',') === 'Open,Favourite folder', 'Unexpected share actions.');
+  assert(menuLabels().join(',') === 'Open,Download as ZIP,Favourite folder', 'Unexpected share actions.');
+  function checkDownload(path, name) {
+    const original = HTMLAnchorElement.prototype.click;
+    let link;
+    try {
+      HTMLAnchorElement.prototype.click = function () { link = this; };
+      $('item-menu').querySelectorAll('button')[1].click();
+      assert(link?.getAttribute('href') === path && link.download === name, 'Wrong download target for ' + name);
+    } finally { HTMLAnchorElement.prototype.click = original; }
+  }
+  checkDownload('/Project%20files/?zip=1', 'Project files.zip');
+  rowFor('Project files').querySelector('.row-more').click();
   await load('/Project%20files/');
   assert($('item-menu').hidden, 'Menu stayed open during navigation.');
   const lastButton = Array.from(document.querySelectorAll('.row-more')).pop();
@@ -21,6 +32,8 @@
   assert($('item-menu').hidden && document.activeElement === lastButton, 'Menu focus not restored.');
   rowFor('Meeting notes.txt').querySelector('.row-more').click();
   assert(menuLabels().join(',') === 'Preview,Download,Rename,Delete', 'Unexpected file actions.');
+  checkDownload('/Project%20files/Meeting%20notes.txt', 'Meeting notes.txt');
+  rowFor('Meeting notes.txt').querySelector('.row-more').click();
   $('item-menu').lastElementChild.click();
   assert($('dialog').open && $('dialog-title').textContent.includes('Meeting notes.txt'), 'Wrong delete target.');
   $('dialog-cancel').click();
