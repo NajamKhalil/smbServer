@@ -187,6 +187,9 @@ function Enable-LanSharing {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SMB Share Manager'
+$iconPath = Join-Path $PSScriptRoot 'SmbShareManager.ico'
+$windowIcon = [System.Drawing.Icon]::new($iconPath, [System.Windows.Forms.SystemInformation]::IconSize)
+$form.Icon = $windowIcon
 $form.ClientSize = New-Object System.Drawing.Size(920, 640)
 $form.MinimumSize = New-Object System.Drawing.Size(936, 679)
 $form.StartPosition = 'CenterScreen'
@@ -461,7 +464,8 @@ $status = Add-Label $form 'Choose Share folder to get started.' 24 606 872 26
 $status.Anchor = 'Bottom, Left, Right'
 $status.ForeColor = [System.Drawing.Color]::FromArgb(45, 87, 120)
 $tray = New-Object System.Windows.Forms.NotifyIcon
-$tray.Icon = [System.Drawing.SystemIcons]::Application
+$trayIcon = [System.Drawing.Icon]::new($iconPath, [System.Windows.Forms.SystemInformation]::SmallIconSize)
+$tray.Icon = $trayIcon
 $tray.Text = 'SMB Share Manager'
 $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $openItem = $trayMenu.Items.Add('Open SMB Share Manager')
@@ -532,11 +536,13 @@ finally {
     if ($script:WebServer) { $script:WebServer.Dispose(); $script:WebServer = $null; Stop-BrowserRedirect }
     $tray.Visible = $false
     $tray.Dispose()
+    $trayIcon.Dispose()
     $trayMenu.Dispose()
     $settingsMenu.Dispose()
     $copyMenu.Dispose()
     $moreMenu.Dispose()
     $form.Dispose()
+    $windowIcon.Dispose()
     $script:InstanceMutex.ReleaseMutex()
     $script:InstanceMutex.Dispose()
 }

@@ -399,7 +399,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.15.0.exe
+dist/SMB-Share-Manager-Setup-1.15.1.exe
 dist/SHA256SUMS.txt
 ```
 

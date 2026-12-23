@@ -54,7 +54,7 @@ try {
         if (Test-Path -LiteralPath $menuDir) { Remove-Item -LiteralPath $menuDir -Recurse -Force }
         if (Test-Path $registryPath) { Remove-Item $registryPath -Recurse -Force }
         # Only delete known app files; leave any unrelated user-added files alone.
-        foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
+        foreach ($file in @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
             $path = Join-Path $installDir $file
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }
@@ -101,7 +101,7 @@ try {
     foreach ($command in @('Get-SmbShare', 'Register-ScheduledTask', 'New-NetFirewallRule')) {
         $null = Get-Command $command -ErrorAction Stop
     }
-    $files = @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')
+    $files = @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')
     # Optional payload: video conversion is available only when FFmpeg is bundled.
     $optional = @{
         'ffmpeg.exe' = @('ffmpeg.exe', 'dist\ffmpeg\bin\ffmpeg.exe')
@@ -182,7 +182,8 @@ try {
     $shortcut.TargetPath = $powershell
     $shortcut.Arguments = $appArguments
     $shortcut.WorkingDirectory = $installDir
-    $shortcut.IconLocation = "$env:SystemRoot\System32\shell32.dll,15"
+    $appIcon = Join-Path $installDir 'SmbShareManager.ico'
+    $shortcut.IconLocation = "$appIcon,0"
     $shortcut.Save()
     $uninstallArguments = '-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -Uninstall' -f (Join-Path $installDir 'Setup.ps1')
     $shortcut = $shell.CreateShortcut((Join-Path $menuDir "Uninstall $appName.lnk"))
@@ -193,10 +194,10 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.15.0'
+        DisplayVersion = '1.15.1'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
-        DisplayIcon = "$env:SystemRoot\System32\shell32.dll,15"
+        DisplayIcon = "$appIcon,0"
         UninstallString = "`"$powershell`" $uninstallArguments"
     }
     foreach ($key in $properties.Keys) {

@@ -102,8 +102,13 @@ try {
     Assert ($script:registeredTask.Principal.RunLevel -eq 1) 'Task must run elevated.'
     Assert ($script:registeredTask.Action.Arguments -like '*-StartMinimized') 'Startup must open in the tray.'
     Assert ($script:registeredTask.Settings.ExecutionTimeLimit -eq 'PT0S') 'Task must not expire after three days.'
-    Assert ($script:registry.DisplayVersion -eq '1.15.0') 'Uninstall registration missing.'
+    Assert ($script:registry.DisplayVersion -eq '1.15.1') 'Uninstall registration missing.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testMenu 'SMB Share Manager.lnk')) 'Start menu shortcut missing.'
+    $iconPath = Join-Path $script:testInstall 'SmbShareManager.ico'
+    Assert (Test-Path -LiteralPath $iconPath) 'Application icon missing.'
+    Assert ($script:registry.DisplayIcon -eq "$iconPath,0") 'Installed Apps icon is incorrect.'
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $script:testMenu 'SMB Share Manager.lnk'))
+    Assert ($link.IconLocation.Replace(', ', ',') -eq "$iconPath,0") 'Shortcut icon is incorrect.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'SmbShareManager.ps1')) 'App was not copied.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'MediaIndex.cs')) 'Media index code was not installed.'
     $indexFile = Join-Path $script:testInstall 'media-index.sqlite'
@@ -119,6 +124,7 @@ try {
     Assert (-not (Test-Path -LiteralPath (Join-Path $script:testInstall 'SmbShareManager.ps1'))) 'Uninstall left the app behind.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'keep.txt')) 'Uninstall removed unrelated files.'
     Assert (-not (Test-Path -LiteralPath $indexFile)) 'Uninstall left the media index behind.'
+    Assert (-not (Test-Path -LiteralPath $iconPath)) 'Uninstall left the app icon behind.'
     Write-Output 'PASS: install, protected ACL, startup configuration, shortcuts, reinstall, and uninstall.'
 } finally {
     if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $sandbox) {

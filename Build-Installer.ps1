@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$version = '1.15.0'
+$version = '1.15.1'
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
@@ -18,6 +18,7 @@ $exe = Join-Path $output "SMB-Share-Manager-Setup-$version.exe"
 $arguments = @(
     '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+',
     '/reference:System.Windows.Forms.dll',
+    ('/win32icon:' + (Join-Path $PSScriptRoot 'SmbShareManager.ico')),
     ('/win32manifest:' + (Join-Path $PSScriptRoot 'installer\app.manifest')),
     ('/out:' + $exe)
 )
@@ -51,7 +52,7 @@ if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $ffmp
     Remove-Item -LiteralPath $extract -Recurse -Force
 }
 $sources = @{ 'ffmpeg.exe' = $ffmpeg; 'FFMPEG-LICENSE.txt' = $ffmpegLicense }
-foreach ($file in @('SmbShareManager.ps1', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
+foreach ($file in @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
     $path = if ($sources.ContainsKey($file)) { $sources[$file] } else { Join-Path $PSScriptRoot $file }
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing payload: $path" }
     $arguments += "/resource:$path,Payload.$file"

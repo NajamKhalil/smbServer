@@ -13,6 +13,8 @@ $source = $source.Remove($start, $end - $start)
 $source = $source.Replace('$PSScriptRoot', ("'" + $root.Replace("'", "''") + "'"))
 $source = $source.Replace('Local\SmbShareManager-Desktop', ('Local\SmbShareManager-Test-' + [guid]::NewGuid()))
 $verification = @'
+if (-not $tray.Visible -or $tray.Icon -ne $trayIcon -or $trayIcon.Handle -eq [IntPtr]::Zero) { throw 'Tray icon is not loaded.' }
+if ($form.Icon -ne $windowIcon -or $windowIcon.Handle -eq [IntPtr]::Zero) { throw 'Window icon is not loaded.' }
 function Get-SmbShare { [pscustomobject]@{ Name = 'Test share'; Path = $root; Special = $false } }
 function Get-SmbShareAccess { [pscustomobject]@{ AccountName = 'DEMO\reader'; AccessControlType = 'Allow'; AccessRight = 'Read' } }
 function Get-NetConnectionProfile { [pscustomobject]@{ Name = 'Test network'; NetworkCategory = 'Private' } }

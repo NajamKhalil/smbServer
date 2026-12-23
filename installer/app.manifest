@@ -6,7 +6,7 @@
 -->
 
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.15.0.0" name="SmbShareManager.Setup" />
+  <assemblyIdentity version="1.15.1.0" name="SmbShareManager.Setup" />
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
