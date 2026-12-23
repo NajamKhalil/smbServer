@@ -185,7 +185,7 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.12.0'
+        DisplayVersion = '1.13.0'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
         DisplayIcon = "$env:SystemRoot\System32\shell32.dll,15"
