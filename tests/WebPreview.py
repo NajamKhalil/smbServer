@@ -94,7 +94,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Scrolling or filtering cancels in-flight thumbnail requests.
+            if "media=thumbnail" not in self.path:
+                raise
 
     def media_reply(self, body, mime):
         start, end = 0, len(body) - 1
@@ -152,7 +157,9 @@ class Handler(BaseHTTPRequestHandler):
         elif request.path in files and "media" in args:
             media = args["media"][0]
             convertible = request.path.endswith((".avi", ".wma"))
-            if media == "status":
+            if media == "thumbnail":
+                self.reply(200, files["/Project%20files/Cover%20image.png"], "image/png")
+            elif media == "status":
                 if not convertible:
                     self.reply(200, {"state": "error", "percent": 0, "message": "Playable directly."})
                 else:

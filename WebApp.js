@@ -902,44 +902,84 @@ function startMediaLibrary() {
     window.scrollTo(0, 0);
   }
 
-  // Only request media near the viewport. Never trigger video conversion for a tile.
+  // Keep thumbnail work bounded, leaving connections available for playback.
+  const pending = new Set(), loaded = new Map();
+  let active = 0;
+  function unload(frame) {
+    pending.delete(frame);
+    const task = loaded.get(frame);
+    if (!task) return;
+    task.abort();
+    if (task.url) URL.revokeObjectURL(task.url);
+    frame.querySelector('img,video')?.remove();
+    loaded.delete(frame);
+  }
+  function duration(frame, value) {
+    if (!tubeApp || !Number.isFinite(value) || value <= 0) return;
+    const seconds = Math.floor(value);
+    const parts = [Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2,'0'));
+    if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+    frame.querySelector('.play-badge').textContent = parts.join(':');
+  }
+  async function loadThumbnail(frame) {
+    const task = new AbortController();
+    loaded.set(frame, task);
+    const {signal} = task, {url} = frame.dataset;
+    let media = new Image();
+    media.alt = '';
+    if (frame.dataset.video) {
+      try {
+        let response;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          response = await fetch(url + '?media=thumbnail', {signal, cache:'no-store'});
+          if (response.status !== 503) break;
+          await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+        }
+        if (signal.aborted) return;
+        if (response.ok && response.headers.get('Content-Type')?.startsWith('image/')) {
+          const image = await response.blob();
+          if (signal.aborted) return;
+          duration(frame, Number(response.headers.get('X-Duration')));
+          media.src = task.url = URL.createObjectURL(image);
+        } else if (response.status === 415 && NATIVE_VIDEO.has(extensionOf(url))) {
+          media = document.createElement('video');
+          media.muted = media.playsInline = true;
+          media.preload = 'metadata';
+          media.onloadedmetadata = () => duration(frame, media.duration);
+          media.src = url + '?media=1#t=0.1';
+        } else return;
+      } catch { return; }
+    } else media.src = url + '?preview=1';
+    media.onerror = () => media.remove();
+    frame.insertBefore(media, frame.querySelector('.play-badge'));
+  }
+  function drain() {
+    while (active < 2 && pending.size) {
+      const frame = pending.values().next().value;
+      pending.delete(frame);
+      if (!frame.isConnected || loaded.has(frame)) continue;
+      active++;
+      loadThumbnail(frame).finally(() => { active--; drain(); });
+    }
+  }
   const observer = new IntersectionObserver(entries => {
     for (const {target, isIntersecting} of entries) {
-      if (!target.isConnected) continue;
-      if (isIntersecting) {
-        target.hidden = false;
-        target.src = target.dataset.src;
-      }
-      else if (target.hasAttribute('src')) {
-        target.removeAttribute('src');
-        if (target.tagName === 'VIDEO') target.load();
-      }
+      if (isIntersecting) pending.add(target);
+      else unload(target);
     }
+    drain();
   }, {rootMargin:'350px'});
 
   function thumbnail(item) {
     const video = previewKind(item) === 'video';
     const frame = text('span', '', 'media-frame');
     frame.append(icon(video ? 'play' : 'photo'));
-    if (!video || NATIVE_VIDEO.has(extensionOf(item.name))) {
-      const media = document.createElement(video ? 'video' : 'img');
-      if (video) {
-        media.muted = media.playsInline = true;
-        media.preload = 'metadata';
-        if (tubeApp) media.onloadedmetadata = () => {
-          if (!Number.isFinite(media.duration)) return;
-          const seconds = Math.floor(media.duration);
-          const parts = [Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2,'0'));
-          if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
-          frame.querySelector('.play-badge').textContent = parts.join(':');
-        };
-      } else media.alt = '';
-      media.dataset.src = item.url + (video ? '?media=1#t=0.1' : '?preview=1');
-      media.addEventListener('error', () => { if (media.hasAttribute('src')) media.hidden = true; });
-      frame.append(media);
-      observer.observe(media);
+    frame.dataset.url = item.url;
+    if (video) {
+      frame.dataset.video = '1';
+      frame.append(text('span', tubeApp ? extensionOf(item.name).toUpperCase() : '▶', 'play-badge'));
     }
-    if (video) frame.append(text('span', tubeApp ? extensionOf(item.name).toUpperCase() : '▶', 'play-badge'));
+    observer.observe(frame);
     return frame;
   }
 
@@ -961,7 +1001,7 @@ function startMediaLibrary() {
     return button;
   }
 
-  function renderLibrary() {
+  function renderLibrary(statusOnly = false) {
     const query = search.value.trim().toLowerCase();
     visibleEntries = library.filter(item =>
       item.url.startsWith(folder.value) && (!kind.value || previewKind(item) === kind.value) &&
@@ -980,7 +1020,10 @@ function startMediaLibrary() {
         (count === 1 ? ' item' : ' items') + ' · Newest modified first') : scanning ? '' : empty) +
       (skipped ? ' Some folders could not be read.' : '') +
       (truncated ? ' Some folders exceeded the 5,000-entry limit.' : '');
+    if (statusOnly === true) return;
     observer.disconnect();
+    pending.clear();
+    loaded.forEach((_, frame) => unload(frame));
     const fragment = document.createDocumentFragment();
     let lastDay, grid;
     for (const item of visibleEntries) {
@@ -996,65 +1039,124 @@ function startMediaLibrary() {
     timeline.replaceChildren(fragment);
   }
 
-  async function refresh() {
-    if (playing) watch(null);
+  let snapshots = new Map(), revision, lastCheck = 0, lastFullCheck = 0;
+  async function refresh(force = false) {
     scan?.abort();
     scan = new AbortController();
     const {signal} = scan;
-    library.length = 0;
-    folder.length = 1;
-    skipped = truncated = false;
+    lastCheck = Date.now();
+    const next = new Map(), queue = [], items = [], bundled = new Map();
+    const newest = (a,b) => b.date - a.date || a.url.localeCompare(b.url);
+    let failed = false, limited = false;
+    async function list(url, previous) {
+      const headers = {'X-Library':force ? 'refresh' : previous?.version || 'read'};
+      const response = await fetch(url + '?list=1', {cache:'no-store', signal, headers});
+      if (response.status === 204 && previous) return previous;
+      if (!response.ok) throw new Error('Folder unavailable');
+      return response.json();
+    }
+    let root;
+    try {
+      root = await list('/');
+    } catch {
+      if (!signal.aborted) {
+        status.textContent = 'Could not check shared folders. Retrying shortly.';
+        scanning = false;
+        revision = null;
+      }
+      return;
+    }
+    if (signal.aborted) return;
+    const stamp = JSON.stringify([root.user, root.entries.map(entry => [entry.url,entry.revision])]);
+    const tracked = root.entries.every(entry => entry.revision);
+    // A single authenticated request normally suffices. Revalidate occasionally
+    // even if a filesystem notification was lost or the volume lacks watchers.
+    if (!force && revision === stamp && Date.now() - lastFullCheck < (tracked && !skipped ? 600000 : 60000)) return;
+    const sameUser = data?.user === root.user;
+    if (!sameUser) snapshots.clear();
+    data = root;
+    if (tubeApp) loadVideoState();
+    $('avatar').title = root.user;
+    $('avatar').textContent = root.user.split('\\').pop()[0].toUpperCase();
     scanning = true;
-    renderLibrary();
-    const queue = [{url:'/', label:''}];
+    status.textContent = 'Checking shared folders…';
+    for (const entry of root.entries) queue.push({url:entry.url, label:entry.name});
     async function visit(parent) {
       try {
-        const response = await fetch(parent.url + '?list=1', {cache:'no-store', signal});
-        if (!response.ok) throw new Error();
-        const listing = await response.json();
+        const listing = bundled.get(parent.url) || await list(parent.url, snapshots.get(parent.url));
         if (signal.aborted) return;
-        if (!parent.label) {
-          data = listing;
-          if (tubeApp) loadVideoState();
-          $('avatar').title = listing.user;
-          $('avatar').textContent = listing.user.split('\\').pop()[0].toUpperCase();
+        if (listing.folders) {
+          for (const child of listing.folders) bundled.set(child.url, child);
+          delete listing.folders;
         }
-        truncated ||= listing.truncated;
+        next.set(parent.url, listing);
+        limited ||= listing.truncated;
         for (const item of listing.entries) {
           if (item.directory) {
-            const label = parent.label ? parent.label + ' / ' + item.name : item.name;
-            queue.push({url:item.url, label});
-            folder.add(new Option(label, item.url));
+            queue.push({url:item.url, label:parent.label + ' / ' + item.name});
           } else if (previewKind(item) === 'video' || (!tubeApp && previewKind(item) === 'image')) {
-            library.push({...item, folder:parent.label, date:new Date(item.modified)});
+            items.push({...item, folder:parent.label, date:new Date(item.modified)});
           }
         }
       } catch {
-        if (!signal.aborted) skipped = true;
+        if (!signal.aborted) failed = true;
       }
     }
-    function display() {
-      library.sort((a,b) => b.date - a.date || a.url.localeCompare(b.url));
-      renderLibrary();
+    // Avoid rebuilding the grid and cancelling thumbnails on fast cache hits.
+    const started = performance.now();
+    function showFirstResults() {
+      if (!signal.aborted && !library.length && items.length && !history.state?.video) {
+        for (const item of items) library.push(item);
+        library.sort(newest);
+        renderLibrary();
+      }
     }
-    // Bound concurrent listings so navigation and playback can still use the server.
-    let firstResults = true;
+    const firstResults = setTimeout(showFirstResults, 500);
     for (let i = 0; i < queue.length;) {
       const batch = queue.slice(i, i + 3);
       i += batch.length;
       await Promise.all(batch.map(visit));
       if (signal.aborted) return;
-      if (firstResults && library.length && i < queue.length) {
-        firstResults = false;
-        display();
+      if (i < queue.length && performance.now() - started >= 500) showFirstResults();
+    }
+    clearTimeout(firstResults);
+    const selected = folder.value;
+    folder.length = 1;
+    for (const entry of queue) folder.add(new Option(entry.label, entry.url));
+    if (next.has(selected)) folder.value = selected;
+    snapshots = next;
+    revision = stamp;
+    lastFullCheck = Date.now();
+    skipped = failed;
+    truncated = limited;
+    scanning = false;
+    items.sort(newest);
+    const unchanged = sameUser && !force && selected === folder.value && items.length === library.length &&
+      items.every((item,i) => item.url === library[i].url && item.modified === library[i].modified &&
+        item.size === library[i].size);
+    if (!unchanged) {
+      library.length = 0;
+      for (const item of items) library.push(item);
+    }
+    if (playing) {
+      const current = library.find(entry => entry.url === playing.url);
+      if (!current || current.modified !== playing.modified) {
+        history.replaceState(null, '', location.pathname);
+        watch(null);
       }
     }
-    scanning = false;
-    display();
-    if (tubeApp) watchFromHistory();
+    renderLibrary(unchanged);
+    if (tubeApp && !playing) watchFromHistory();
   }
   search.oninput = folder.onchange = kind.onchange = renderLibrary;
-  $('photo-refresh').onclick = refresh;
+  $('photo-refresh').onclick = () => refresh(true);
+  function checkUpdates() {
+    if (!document.hidden && !scanning && Date.now() - lastCheck >= 5000) refresh();
+  }
+  setInterval(checkUpdates, 15000);
+  document.addEventListener('visibilitychange', checkUpdates);
+  window.addEventListener('focus', checkUpdates);
+  status.textContent = 'Checking shared folders…';
   refresh();
 }
 

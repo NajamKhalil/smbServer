@@ -13,6 +13,22 @@ const { chromium } = require('playwright');
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    await page.clock.install();
+    let revision = 1, visits = 0;
+    await page.route('**/?list=1', async route => {
+      if (new URL(route.request().url()).pathname !== '/') return route.continue();
+      const response = await route.fetch();
+      const root = await response.json();
+      root.entries.forEach(entry => entry.revision = String(revision));
+      await route.fulfill({json:root});
+    });
+    await page.route('**/Design%20assets/?list=1', route => {
+      visits++;
+      return route.fulfill({json:{entries:revision === 2 ? [{
+        name:'Fresh.png', url:'/Project%20files/Design%20assets/Fresh.png',
+        directory:false, modified:'2026-01-01T12:00:00Z'
+      }] : []}});
+    });
     await page.route('**/Documents/?list=1', route => route.fulfill({json:{
       entries:[{name:'Nested.JPG', url:'/Project%20files/Documents/Nested.JPG',
         directory:false, modified:'2025-08-01T12:00:00Z'}]
@@ -23,6 +39,17 @@ const { chromium } = require('playwright');
     const tiles = page.locator('.photo-tile');
     assert.equal(await page.locator('#timeline h2').count(), 2);
     assert.equal(await tiles.last().innerText(), 'Nested.JPG');
+    const poll = page.waitForResponse('http://127.0.0.1:18765/?list=1');
+    await page.clock.fastForward(16000);
+    await poll;
+    assert.equal(visits, 1);
+    revision++;
+    await page.clock.fastForward(16000);
+    await page.waitForFunction(() => document.querySelector('#photo-status').textContent.startsWith('6 items'));
+    assert.equal(visits, 2);
+    revision++;
+    await page.clock.fastForward(16000);
+    await page.waitForFunction(() => document.querySelector('#photo-status').textContent.startsWith('5 items'));
     assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
     await page.selectOption('#photo-folder','/Project%20files/');
     assert.equal(await tiles.count(), 4);

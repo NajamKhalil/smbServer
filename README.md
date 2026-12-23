@@ -231,8 +231,8 @@ No SMB client is needed on the other device:
 Open `https://192.168.1.20:8443/` to see the app launcher. Replace the example IP
 with your PC's address or hostname. **MyDrive** (`/Mydrive`) lists the shares
 available to your account. Use **All apps** to return to the launcher.
-**MyPhotos** (`/MyPhotos`) scans the signed-in account's MyDrive shares and
-subfolders on open or refresh. It groups supported images and videos by local
+**MyPhotos** (`/MyPhotos`) displays media from the signed-in account's MyDrive
+shares and subfolders. It groups supported images and videos by local
 file modification date. Search by file or folder name, filter by folder or
 media type, and open an item to browse or download it. The gallery uses the
 same preview limits and 5,000-entry per-folder listing limit as MyDrive.
@@ -242,10 +242,32 @@ Search by file or folder name, filter by folder, or sort by date or title.
 Select a video to watch it, download the original, or choose another video
 from **Up next**. Turn on **Autoplay** to play through the remaining results.
 Returning to **All videos** resets the queue. Videos that need conversion
-show a format badge until opened and use MyDrive's playback fallback.
+use MyDrive's playback fallback.
 **Watch later** and resume positions for up to 100 videos are saved in the
 current browser per Windows account. Pausing or leaving a video saves your
 position unless you're within five seconds of the start or end.
+
+Both apps share a SQLite index at
+`%ProgramData%\SMB Share Manager\media-index.sqlite`. The index stores
+folder and media metadata separately for each Windows account and share.
+It uses Windows' built-in SQLite library and the protected browser configuration
+directory. Reinstalling preserves the index. Uninstalling removes it.
+
+The first visit builds the index. After a restart, the server checks access
+and directory timestamps before reusing each listing. Changed directories
+are listed again. Background checks compare file sizes and modification
+times to detect edits made while the server was offline. Visible tabs check
+for updates about every 15 seconds. Windows notifications invalidate affected
+listings. The apps recheck folders after 10 minutes, or about once a minute
+without notifications. **Refresh** forces a fresh scan. If SQLite is unavailable,
+the server falls back to in-memory caching. Records older than 90 days are
+cleared when the database opens.
+
+FFmpeg generates video thumbnails near the visible area of either app. The
+server caches them per account for up to 30 days between cleanup runs and
+checks source access on each request. Changing the file's path, size or
+modification time selects a new thumbnail. Unsupported clips may show a
+placeholder. Photo tiles still use MyDrive image previews.
 
 Existing direct links such as `https://192.168.1.20:8443/Projects/` still open
 the shared folder. Keep the trailing slash on share links, especially if the
@@ -349,7 +371,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.13.0.exe
+dist/SMB-Share-Manager-Setup-1.14.0.exe
 dist/SHA256SUMS.txt
 ```
 
@@ -390,6 +412,7 @@ These checks do not replace installation, reboot, and cross-device testing on Wi
 | `Setup.ps1` | Installation, startup registration, and uninstall |
 | `BrowserAccess.ps1` | Browser controls, persistent links, and LAN firewall configuration |
 | `BrowserServer.cs` | HTTPS server, Windows sign-in, impersonated file access, previews, and video conversion |
+| `MediaIndex.cs` | Persistent SQLite folder listings for MyPhotos and MyTube |
 | `BrowserTls.ps1` | Local HTTPS certificate creation, binding, and public export |
 | `SharingAccount.ps1` | Username/password controls and Windows account provisioning |
 | `installer/` | C# installer launcher and administrator manifest |

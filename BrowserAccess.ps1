@@ -10,7 +10,7 @@ $script:RedirectIp = $null
 $script:WebFirewall = 'SmbShareManager-Browser-Private-LAN'
 $script:WebConfigDirectory = Join-Path $env:ProgramData 'SMB Share Manager'
 $script:WebConfig = Join-Path $script:WebConfigDirectory 'browser.json'
-Add-Type -Path (Join-Path $PSScriptRoot 'BrowserServer.cs') -ReferencedAssemblies 'System.Web.Extensions.dll','System.IO.Compression.dll'
+Add-Type -Path @((Join-Path $PSScriptRoot 'BrowserServer.cs'), (Join-Path $PSScriptRoot 'MediaIndex.cs')) -ReferencedAssemblies 'System.Web.Extensions.dll','System.IO.Compression.dll'
 . (Join-Path $PSScriptRoot 'BrowserTls.ps1')
 
 function Initialize-BrowserConfigDirectory {
@@ -86,7 +86,13 @@ function Sync-BrowserShares {
         if (-not $script:WebServer) {
             $null = Initialize-BrowserTls
             $server = New-Object WebFolderServer
-            try { $server.LoadAssets($PSScriptRoot); $server.Start($script:WebPort) }
+            try {
+                $server.LoadAssets($PSScriptRoot)
+                if (-not $server.OpenMediaIndex($script:WebConfigDirectory)) {
+                    Write-Warning 'SQLite media index unavailable. Folder listings will be cached in memory only.'
+                }
+                $server.Start($script:WebPort)
+            }
             catch { $server.Dispose(); throw "Browser server could not start on port $($script:WebPort). $($_.Exception.Message)" }
             $script:WebServer = $server
         }

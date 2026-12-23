@@ -14,13 +14,13 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Install SMB Share Manager for Windows local-network folder sharing")]
 [assembly: AssemblyCompany("Najam Khalil")]
 [assembly: AssemblyProduct("SMB Share Manager")]
-[assembly: AssemblyVersion("1.13.0.0")]
-[assembly: AssemblyFileVersion("1.13.0.0")]
+[assembly: AssemblyVersion("1.14.0.0")]
+[assembly: AssemblyFileVersion("1.14.0.0")]
 
 internal static class SetupLauncher
 {
     private static readonly string[] Files = {
-        "SmbShareManager.ps1", "Setup.ps1", "Start SMB Share Manager.cmd", "README.md", "BrowserAccess.ps1", "BrowserServer.cs", "BrowserTls.ps1", "SharingAccount.ps1", "Launcher.html", "Launcher.js", "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs", "PDFJS-LICENSE.txt", "ffmpeg.exe", "FFMPEG-LICENSE.txt"
+        "SmbShareManager.ps1", "Setup.ps1", "Start SMB Share Manager.cmd", "README.md", "BrowserAccess.ps1", "BrowserServer.cs", "MediaIndex.cs", "BrowserTls.ps1", "SharingAccount.ps1", "Launcher.html", "Launcher.js", "WebApp.html", "WebApp.css", "WebApp.js", "PdfRenderer.mjs", "PdfWorker.mjs", "PDFJS-LICENSE.txt", "ffmpeg.exe", "FFMPEG-LICENSE.txt"
     };
 
     [STAThread]

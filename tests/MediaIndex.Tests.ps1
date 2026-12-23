@@ -1,0 +1,89 @@
+# SMB Share Manager | MediaIndex.Tests.ps1
+# Author: Najam Khalil
+# Exercise persistent folder snapshots with real SQLite across process restarts.
+
+param([string]$SeedDirectory)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $root 'BrowserAccess.ps1')
+function Assert($ok, $message) { if (-not $ok) { throw $message } }
+
+$indexType = [WebFolderServer].GetNestedType('LibraryIndex', 'NonPublic')
+$snapshotType = [WebFolderServer].GetNestedType('FolderSnapshot', 'NonPublic')
+Add-Type -AssemblyName System.Web.Extensions
+$serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$storeType = [WebFolderServer].Assembly.GetType('MediaIndexStore')
+function Open-TestLibrary([string]$account) {
+    $script:store = $storeType::Open($dir)
+    Assert ($null -ne $store) 'Could not open Windows SQLite.'
+    $script:index = [Activator]::CreateInstance($indexType, [object[]]@([string]$share, $account, $store))
+}
+function Close-TestLibrary {
+    if ($index) { $index.Dispose() }
+    if ($store) { $store.Dispose() }
+}
+function Save-TestFolder([string]$path) {
+    $file = Get-Item -LiteralPath (Join-Path $path $name)
+    $json = @{Entries=@(@{name=$name; directory=$false; size=$file.Length; modified=$file.LastWriteTimeUtc.ToString('o')})} | ConvertTo-Json -Depth 4
+    $snapshot = $serializer.Deserialize($json, $snapshotType)
+    $index.Put($path, $index.Revision, $indexType::Stamp($path), $snapshot)
+}
+function Read-TestFolder([string]$path) {
+    $index.Get($path, '/share/' + (Split-Path $path -Leaf) + '/', $indexType::Stamp($path))
+}
+
+$dir = if ($SeedDirectory) { $SeedDirectory } else { Join-Path $env:TEMP ('MediaIndexTest-' + [guid]::NewGuid()) }
+$share = Join-Path $dir 'share'
+$name = "Sam's " + [char]0x2605 + '.jpg'
+$paths = @('unchanged','added','removed','edited') | ForEach-Object { Join-Path $share $_ }
+if ($SeedDirectory) {
+    Open-TestLibrary 'account-a|share'
+    try { foreach ($path in $paths) { Save-TestFolder $path } }
+    finally { Close-TestLibrary }
+    exit 0
+}
+try {
+    foreach ($path in $paths) {
+        $null = New-Item -ItemType Directory -Path $path -Force
+        Set-Content -LiteralPath (Join-Path $path $name) -Value 'initial'
+        [IO.Directory]::SetLastWriteTimeUtc($path, [DateTime]::UtcNow.AddHours(-1))
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -SeedDirectory $dir
+    Assert ($LASTEXITCODE -eq 0) 'Index writer process failed.'
+    Assert (Test-Path -LiteralPath (Join-Path $dir 'media-index.sqlite')) 'Missing database.'
+    Set-Content -LiteralPath (Join-Path $paths[1] 'new.avi') -Value 'added'
+    Remove-Item -LiteralPath (Join-Path $paths[2] $name)
+    $stamp = [IO.Directory]::GetLastWriteTimeUtc($paths[3])
+    Set-Content -LiteralPath (Join-Path $paths[3] $name) -Value 'new contents'
+    [IO.Directory]::SetLastWriteTimeUtc($paths[3], $stamp)
+    Open-TestLibrary 'account-b|share'
+    Assert ($null -eq (Read-TestFolder $paths[0])) 'Snapshot crossed accounts.'
+    Close-TestLibrary
+    Open-TestLibrary 'account-a|share'
+    $parent = $serializer.Deserialize('{"Entries":[{"name":"unchanged","directory":true,"url":"/share/unchanged/"},{"name":"added","directory":true,"url":"/share/added/"}]}', $snapshotType)
+    $batch = [WebFolderServer].GetMethod('CachedChildren',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,[object[]]@($index, [string]$share, $parent))
+    Assert ($batch.Count -eq 1 -and $batch[0].url -eq '/share/unchanged/') 'Incorrect cached child listings.'
+    $restored = Read-TestFolder $paths[0]
+    Assert ($restored.Entries[0].name -eq $name) 'Failed to restore a cached folder after restart.'
+    Assert ($restored.Entries[0].url -eq ('/share/unchanged/' + [uri]::EscapeDataString($name))) 'URL was not rebuilt.'
+    Assert ($null -eq (Read-TestFolder $paths[1])) 'Offline addition missed.'
+    Assert ($null -eq (Read-TestFolder $paths[2])) 'Offline deletion missed.'
+    $before = $index.Revision
+    $null = Read-TestFolder $paths[3]
+    for ($i=0; $i -lt 50 -and $index.Revision -eq $before; $i++) { Start-Sleep -Milliseconds 100 }
+    Assert ($index.Revision -gt $before -and $null -eq (Read-TestFolder $paths[3])) 'In-place offline edit missed.'
+    Assert ((Read-TestFolder $paths[0]).Version -eq $restored.Version) 'Unrelated folder invalidated.'
+    $before = $index.Revision
+    Set-Content -LiteralPath (Join-Path $paths[0] $name) -Value 'live edit'
+    for ($i=0; $i -lt 50 -and $index.Revision -eq $before; $i++) { Start-Sleep -Milliseconds 100 }
+    Assert ($null -eq (Read-TestFolder $paths[0])) 'Live update missed.'
+    Close-TestLibrary
+    Open-TestLibrary 'account-a|share'
+    Assert ($null -eq (Read-TestFolder $paths[0])) 'Invalidated record returned from disk.'
+    Write-Output 'PASS: SQLite restart, Unicode names, account isolation, offline changes, live invalidation.'
+} finally {
+    Close-TestLibrary
+    if ((Split-Path $dir -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $dir -Leaf) -match '^MediaIndexTest-[0-9a-f-]{36}$') {
+        Remove-Item -LiteralPath $dir -Recurse -Force
+    }
+}

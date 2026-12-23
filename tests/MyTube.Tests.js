@@ -13,15 +13,26 @@ const { chromium } = require('playwright');
     page.setDefaultTimeout(6500);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/Documents/?list=1', route => route.fulfill({json:{
-      entries:[{name:'Nested.MP4', url:'/Project%20files/Documents/Nested.MP4',
-        directory:false, modified:'2025-08-01T12:00:00Z'}]
-    }}));
+    let nestedRequests = 0;
+    await page.route('**/Documents/?list=1', route => {
+      nestedRequests++;
+      return route.continue();
+    });
+    await page.route('**/Project%20files/?list=1', async route => {
+      const listing = await (await route.fetch()).json();
+      listing.folders = [{url:'/Project%20files/Documents/', entries:[
+        {name:'Nested.MP4', url:'/Project%20files/Documents/Nested.MP4', directory:false, modified:'2025-08-01T12:00:00Z'}
+      ]}];
+      await route.fulfill({json:listing});
+    });
     await page.goto('http://127.0.0.1:18765/');
     await page.click('.app-card.tube');
     await page.waitForFunction(() => document.querySelector('#photo-status')?.textContent === '3 videos');
+    await page.waitForFunction(() => [...document.querySelectorAll('.video-card img')].filter(img => img.naturalWidth).length === 2);
+    assert.equal(await page.locator('.video-card video').count(), 0);
     const cards = page.locator('.video-card');
     assert.equal(await cards.last().locator('strong').innerText(), 'Nested.MP4');
+    assert.equal(nestedRequests, 0);
     await page.selectOption('#tube-sort','old');
     assert.equal(await cards.first().locator('strong').innerText(), 'Nested.MP4');
     await page.selectOption('#photo-folder','/Project%20files/Documents/');

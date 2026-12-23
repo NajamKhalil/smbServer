@@ -47,12 +47,13 @@ function MediaRequest([string]$Path, [string]$Range = $null, [string]$Method = '
         return @{ Status = [int]$response.StatusCode; Body = $body; Headers = $headers }
     } finally { $client.Dispose() }
 }
-function Request([string]$Path, [string]$Method = 'GET', [bool]$Authenticated = $true) {
+function Request([string]$Path, [string]$Method = 'GET', [bool]$Authenticated = $true, [string]$Library = '') {
     $request = [Net.HttpWebRequest]::Create("https://localhost:$port$Path")
     $request.Method = $Method
     if ($Method -eq 'POST') { $request.ContentLength = 0 }
     $request.Proxy = $null
     $request.Timeout = 5000
+    if ($Library) { $request.Headers['X-Library'] = $Library }
     if ($Authenticated) {
         $request.Headers['Authorization'] = 'Basic ' + [Convert]::ToBase64String(
             [Text.Encoding]::UTF8.GetBytes("${account}:$testPassword"))
@@ -136,6 +137,7 @@ try {
     $grant.Root = $shared
     $shareUrl = '/' + [Uri]::EscapeDataString($grant.Name) + '/'
     $server = New-Object WebFolderServer
+    Assert ($server.OpenMediaIndex($script:WebConfigDirectory)) 'SQLite media index did not open.'
     $server.LoadAssets((Split-Path $PSScriptRoot -Parent))
     $server.Update([BrowserGrant[]]@($grant))
     $server.Start($port)
@@ -167,6 +169,16 @@ try {
     Assert (($listing.Body | ConvertFrom-Json).name -eq $grant.Name) 'Share title missing.'
     Assert ('hello & world.txt' -in ($listing.Body | ConvertFrom-Json).entries.name) 'Filename missing.'
     Assert (-not $listing.Body.Contains('junction')) 'Junction was listed.'
+    $initial = (Request ($shareUrl + '?list=1') -Library 'read').Body | ConvertFrom-Json
+    Assert ('hello & world.txt' -notin $initial.entries.name) 'Unrelated documents entered the media index.'
+    Assert ((Request ($shareUrl + '?list=1') -Library $initial.version).Status -eq 204) 'Unchanged folder was not reused.'
+    Set-Content -LiteralPath (Join-Path $shared 'new-photo.jpg') -Value 'fixture'
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        $updated = Request ($shareUrl + '?list=1') -Library $initial.version
+        if ($updated.Status -eq 200) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    Assert ($updated.Body.Contains('new-photo.jpg')) 'Folder update was missed.'
     Assert ($listing.Headers['Referrer-Policy'] -eq 'no-referrer') 'Referrer policy missing.'
     $download = Request ($shareUrl + 'hello%20%26%20world.txt')
     Assert ($download.Status -eq 200 -and $download.Body -eq 'download content') 'Download content mismatch.'
@@ -238,6 +250,9 @@ try {
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($user.SID, 'Read', 'Deny')))
         Set-Acl -LiteralPath $hiddenVideo -AclObject $acl
         Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=status')).Status -eq 403) 'Media jobs bypassed NTFS permissions.'
+        Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=thumbnail')).Status -eq 403) 'Thumbnail bypassed NTFS permissions.'
+        $thumb = MediaRequest ($shareUrl + 'legacy.avi?media=thumbnail')
+        Assert ($thumb.Status -eq 200 -and $thumb.Body[0] -eq 255 -and $thumb.Body[1] -eq 216) 'Missing JPEG thumbnail.'
         foreach ($case in @(@('remux.mkv', 'video/mp4'), @('legacy.avi', 'video/webm'), @('voice.wma', 'audio/ogg'))) {
             $name = $case[0]
             $expectedType = $case[1]
@@ -275,6 +290,9 @@ try {
             try {
                 Set-Acl -LiteralPath $source -AclObject $deniedAcl
                 Assert ((MediaRequest ($shareUrl + "$name`?media=converted")).Status -eq 403) 'Cached video bypassed revoked source read access.'
+                if ($name -eq 'legacy.avi') {
+                    Assert ((MediaRequest ($shareUrl + "$name`?media=thumbnail")).Status -eq 403) 'Cached thumbnail bypassed revoked source access.'
+                }
             } finally { Set-Acl -LiteralPath $source -AclObject $originalAcl }
         }
     } else {
