@@ -1020,7 +1020,7 @@ function startMediaLibrary() {
   const timeline = $('timeline'), status = $('photo-status');
   const dateLabel = new Intl.DateTimeFormat(undefined, {dateStyle:'full'});
   const library = [];
-  let scan, scanning, skipped, truncated, loadingIndex;
+  let scan, scanning, skipped, truncated, loadingIndex, indexedCount;
   const sort = $('tube-sort'), heading = document.querySelector('.photo-tools h1');
   const music = musicApp ? setupMusic(renderLibrary, folder, timeline) : null;
   if (musicApp) {
@@ -1322,7 +1322,8 @@ function startMediaLibrary() {
     return button;
   }
 
-  function renderLibrary(statusOnly = false) {
+  const rendered = new Map(), dayGrids = new Map();
+  function renderLibrary(statusOnly = false, extend = false) {
     const query = search.value.trim().toLowerCase();
     const channel = tubeApp && channels.get(history.state?.channel);
     visibleEntries = library.filter(item =>
@@ -1339,7 +1340,10 @@ function startMediaLibrary() {
     const count = visibleEntries.length;
     const empty = musicApp ? music.empty(library) : playing ? 'No more videos in this queue.' : savedOnly ? 'No saved videos match. Turn off Watch later to browse all videos.' : library.length ? 'No matches. Try another folder or search.' :
       tubeApp ? 'No videos found.' : 'No photos or videos found.';
-    status.textContent = (scanning ? (loadingIndex ? 'Loading indexed media… ' : 'Scanning shared folders… ') : '') +
+    const progress = loadingIndex && indexedCount > library.length ?
+      library.length.toLocaleString() + ' of ' + indexedCount.toLocaleString() + ' loaded · ' :
+      loadingIndex ? 'Loading indexed media… ' : 'Scanning shared folders… ';
+    status.textContent = (scanning ? progress : '') +
       (count ? count + (musicApp ? (count === 1 ? ' song' : ' songs') : tubeApp ? (count === 1 ? ' video' : ' videos') :
         (count === 1 ? ' item' : ' items') + ' · Newest modified first') : scanning ? '' : empty) +
       (skipped ? ' Some folders could not be read.' : '') +
@@ -1347,22 +1351,44 @@ function startMediaLibrary() {
     if (statusOnly === true) return;
     if (tubeApp) renderChannels(channel);
     if (musicApp) { music.render(library, visibleEntries); return; }
-    observer.disconnect();
-    pending.clear();
-    loaded.forEach((_, frame) => unload(frame));
-    const fragment = document.createDocumentFragment();
-    let lastDay, grid;
-    for (const item of visibleEntries) {
-      if (tubeApp) { fragment.append(tile(item)); continue; }
-      const day = dateLabel.format(item.date);
-      if (day !== lastDay) {
-        lastDay = day;
-        grid = text('div', '', 'photo-grid');
-        fragment.append(text('h2', day), grid);
-      }
-      grid.append(tile(item));
+    // A later batch may sort ahead of results already on screen. Insert just
+    // the new tiles so loaded thumbnails and active requests survive.
+    if (extend) {
+      const visible = new Set(visibleEntries);
+      for (const item of rendered.keys()) if (!visible.has(item)) { extend = false; break; }
     }
-    timeline.replaceChildren(fragment);
+    if (!extend) {
+      observer.disconnect();
+      pending.clear();
+      loaded.forEach((_, frame) => unload(frame));
+      rendered.clear();
+      dayGrids.clear();
+      timeline.replaceChildren();
+    }
+    let section = timeline.firstChild, grid = timeline, cursor = section;
+    for (const item of visibleEntries) {
+      if (!tubeApp) {
+        const day = dateLabel.format(item.date);
+        if (!dayGrids.has(day)) {
+          const group = text('div', '', 'photo-grid');
+          timeline.insertBefore(text('h2', day), section);
+          timeline.insertBefore(group, section);
+          dayGrids.set(day, group);
+        }
+        if (grid !== dayGrids.get(day)) {
+          grid = dayGrids.get(day);
+          section = grid.nextSibling;
+          cursor = grid.firstChild;
+        }
+      }
+      const existing = rendered.get(item);
+      if (existing) cursor = existing.nextSibling;
+      else {
+        const button = tile(item);
+        rendered.set(item, button);
+        grid.insertBefore(button, cursor);
+      }
+    }
   }
 
   const meter = ScanProgress.meter($('library-scan'), 'Library scan');
@@ -1373,11 +1399,12 @@ function startMediaLibrary() {
     scan = new AbortController();
     const {signal} = scan;
     lastCheck = Date.now();
-    const next = new Map(), items = [];
+    const next = new Map(), items = [], folders = new Map();
     const newest = (a,b) => b.date - a.date || a.url.localeCompare(b.url);
     if (force) meter.pending();
     async function list(url, previous) {
       const headers = {'X-Library':force ? 'refresh' : previous?.version || 'read'};
+      if (!force && url === '/') headers['X-Library-Feed'] = '1';
       if (musicApp) headers['X-Library-Type'] = 'audio';
       const response = await fetch(url + '?list=1', {cache:'no-store', signal, headers});
       if (response.status === 204 && previous) return {...previous, reused:true};
@@ -1397,13 +1424,25 @@ function startMediaLibrary() {
       return;
     }
     if (signal.aborted) return;
-    const stamp = JSON.stringify([root.user, root.entries.map(entry => [entry.url,entry.revision])]);
+    // Background indexing can add media without a filesystem change.
+    const stamp = JSON.stringify([root.user, root.entries.map(e =>
+      [e.url,e.revision,tubeApp ? e.scan?.videos : e.scan?.files])]);
     const tracked = root.entries.every(entry => entry.revision);
     // A single authenticated request normally suffices. Revalidate occasionally
     // even if a filesystem notification was lost or the volume lacks watchers.
-    if (!force && revision === stamp && Date.now() - lastFullCheck < (tracked && !skipped ? 600000 : 60000)) return;
+    if (!force && revision === stamp && Date.now() - lastFullCheck < (tracked && !skipped ? 600000 : 60000)) {
+      if (root.entries.length && root.entries.every(e => e.feed)) {
+        const progress = ScanProgress.indexed(root.entries);
+        meter.update(progress, tubeApp ? progress.videos : progress.files, unit);
+      }
+      return;
+    }
     const sameUser = data?.user === root.user;
-    if (!sameUser) snapshots.clear();
+    if (!sameUser) {
+      snapshots.clear();
+      library.length = 0;
+      channels.clear();
+    }
     data = root;
     if (musicApp && !sameUser) music.loadUser(root.user);
     if (tubeApp) loadVideoState();
@@ -1411,13 +1450,10 @@ function startMediaLibrary() {
     $('avatar').textContent = root.user.split('\\').pop()[0].toUpperCase();
     scanning = true;
     const baseline = force ? null : ScanProgress.indexed(root.entries);
-    loadingIndex = baseline?.done && baseline.done === baseline.total;
+    indexedCount = tubeApp ? baseline?.videos : baseline?.files;
+    loadingIndex = !!baseline?.done;
     status.textContent = loadingIndex ? 'Loading indexed media…' : 'Checking shared folders…';
-    function report(s) {
-      if (s.done < s.total && baseline?.done && s.done <= baseline.done) {
-        meter.update(baseline, tubeApp ? baseline.videos : baseline.files, unit);
-      } else meter.update(s, items.length, unit);
-    }
+    if (loadingIndex) meter.update(baseline, indexedCount, unit);
     function accept(listing, parent) {
       next.set(parent.url, listing);
       for (const item of listing.entries) {
@@ -1428,31 +1464,95 @@ function startMediaLibrary() {
         }
       }
     }
-    // Avoid rebuilding the grid and cancelling thumbnails on fast cache hits.
-    const started = performance.now();
-    function showFirstResults() {
-      if (!signal.aborted && !library.length && items.length && !history.state?.video) {
-        for (const item of items) library.push(item);
-        library.sort(newest);
-        if (tubeApp) groupChannels();
-        renderLibrary();
-      }
+    // Keep publishing on a slow connection, even while another request in
+    // the same batch is still pending. Leave an existing library intact during
+    // a recheck so its current selection and playback stay available.
+    let published = 0;
+    const timer = library.length ? null : setInterval(() => {
+      if (signal.aborted || items.length === published || history.state?.video) return;
+      while (published < items.length) library.push(items[published++]);
+      library.sort(newest);
+      if (tubeApp) groupChannels();
+      renderLibrary(false, published > 0);
+    }, 600);
+    signal.addEventListener('abort', () => clearInterval(timer), {once:true});
+    const fallback = [], indexed = [];
+    let missed = 0, changed = false;
+    // Match Uri.EscapeDataString for links, saved videos and channel IDs.
+    const escapePart = name => encodeURIComponent(name).replace(/[!'()*]/g,
+      c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    async function readFeed(share) {
+      const headers = {'X-Library':'read'};
+      if (musicApp) headers['X-Library-Type'] = 'audio';
+      const base = share.url + '?list=1&feed=' + (tubeApp ? 'videos' : 'media') + '&offset=';
+      let offset = 0;
+      const seen = new Set();
+      do {
+        const response = await fetch(base + offset, {cache:'no-store', signal, headers});
+        if (!response.ok) throw new Error('Index unavailable');
+        const page = await response.json();
+        if (signal.aborted) return;
+        for (const group of page.folders) {
+          let url = share.url, label = share.name;
+          folders.set(url, label);
+          for (const part of group.parts) {
+            url += escapePart(part) + '/';
+            label += ' / ' + part;
+            folders.set(url, label);
+          }
+          if (seen.has(url)) continue;
+          seen.add(url);
+          for (const item of group.entries) {
+            items.push({...item, url:url + escapePart(item.name), folder:label, folderUrl:url,
+              date:new Date(item.modified)});
+          }
+        }
+        missed += page.skipped || 0;
+        if (page.next != null && !(page.next > offset)) throw new Error('Invalid index cursor');
+        offset = page.next;
+      } while (offset != null && !signal.aborted);
     }
-    const firstResults = setTimeout(showFirstResults, 500);
-    const {queue, stats} = await ScanProgress.walk(root, signal,
-      url => list(url, snapshots.get(url)), accept, report,
-      () => { if (performance.now() - started >= 500) showFirstResults(); });
-    clearTimeout(firstResults);
+    for (const share of root.entries) {
+      if (!force && share.feed && share.scan) {
+        const start = items.length;
+        try {
+          await readFeed(share);
+          indexed.push(share);
+          if (items.length - start !== (tubeApp ? share.scan.videos : share.scan.files)) changed = true;
+        } catch {
+          if (signal.aborted) return;
+          // A partial feed must not be counted again during the fallback walk.
+          items.length = start;
+          if (published > start) { library.length = 0; published = 0; }
+          fallback.push(share);
+        }
+      } else fallback.push(share);
+      if (signal.aborted) return;
+    }
+    const cached = ScanProgress.indexed(indexed);
+    function report(s) {
+      const stats = {...cached};
+      for (const key of Object.keys(s)) stats[key] += s[key];
+      stats.failed += missed;
+      if (stats.done < stats.total && baseline?.done && stats.done < baseline.done) return;
+      meter.update(stats, items.length, unit);
+    }
+    const {queue, stats} = await ScanProgress.walk({entries:fallback}, signal,
+      url => list(url, snapshots.get(url)), accept, report);
+    clearInterval(timer);
     if (signal.aborted) return;
     const selected = folder.value;
     folder.length = 1;
-    for (const entry of queue) folder.add(new Option(entry.label, entry.url));
-    if (next.has(selected)) folder.value = selected;
+    for (const entry of queue) folders.set(entry.url, entry.label);
+    const options = document.createDocumentFragment();
+    for (const [url,label] of folders) options.append(new Option(label, url));
+    folder.append(options);
+    if (folders.has(selected)) folder.value = selected;
     snapshots = next;
-    revision = stamp;
+    revision = missed || changed ? null : stamp;
     lastFullCheck = Date.now();
-    skipped = !!stats.failed;
-    truncated = !!stats.limited;
+    skipped = !!(stats.failed || missed);
+    truncated = !!(stats.limited || cached.limited);
     scanning = false;
     items.sort(newest);
     const unchanged = sameUser && !force && selected === folder.value && items.length === library.length &&
@@ -1471,7 +1571,7 @@ function startMediaLibrary() {
       }
     }
     if (musicApp) music.sync(library);
-    renderLibrary(unchanged);
+    renderLibrary(unchanged, published > 0);
     if (tubeApp && !playing) watchFromHistory();
   }
   search.oninput = folder.onchange = kind.onchange = renderLibrary;

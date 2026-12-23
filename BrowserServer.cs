@@ -874,6 +874,14 @@ public sealed class WebFolderServer : IDisposable
         private object summary;
         private string summaryRoot;
         private DateTime summaryExpires;
+        // Only folders reachable from this account's root can enter a feed.
+        // Replace the arrays as a unit so page readers never hold the index
+        // lock while checking permissions or reading SQLite.
+        private string[] mediaPaths = new string[0], videoPaths = new string[0];
+        public string[] FeedPaths(bool videosOnly)
+        {
+            lock (folders) return videosOnly ? videoPaths : mediaPaths;
+        }
         public volatile bool Complete;
 
         public object Summary(string root)
@@ -885,13 +893,16 @@ public sealed class WebFolderServer : IDisposable
                     return summary;
                 Complete = false;
                 int done = 0, missing = 0, saved = 0, limited = 0, files = 0, videos = 0;
+                var media = new List<string>();
+                var clips = new List<string>();
                 var pending = new Stack<string>();
                 pending.Push(root);
                 DateTime oldest = DateTime.UtcNow;
                 while (pending.Count != 0)
                 {
                     Counts item;
-                    if (!counts.TryGetValue(pending.Pop(), out item))
+                    string path = pending.Pop();
+                    if (!counts.TryGetValue(path, out item))
                     {
                         missing++;
                         continue;
@@ -902,8 +913,12 @@ public sealed class WebFolderServer : IDisposable
                     if (item.Limited) limited++;
                     files += item.Files;
                     videos += item.Videos;
+                    if (item.Files > 0) media.Add(path);
+                    if (item.Videos > 0) clips.Add(path);
                     foreach (string child in item.Children) pending.Push(child);
                 }
+                mediaPaths = media.ToArray();
+                videoPaths = clips.ToArray();
                 if (done == 0) return null;
                 summaryRoot = root;
                 summaryExpires = oldest.AddMinutes(10);
@@ -1654,7 +1669,7 @@ public sealed class WebFolderServer : IDisposable
     private sealed class DirectoryLocks : IDisposable
     {
         private readonly List<SafeFileHandle> handles = new List<SafeFileHandle>();
-        public DirectoryLocks(string path, bool requireListing = false)
+        public DirectoryLocks(string path, bool requireListing = false, string listFrom = null)
         {
             var chain = new List<string>();
             for (string current = Path.GetFullPath(path); current != null; current = Path.GetDirectoryName(current))
@@ -1665,7 +1680,9 @@ public sealed class WebFolderServer : IDisposable
                 {
                     // Disallow renames while enumerating: no FILE_SHARE_DELETE.
                     // Request FILE_LIST_DIRECTORY for the target even on cache hits.
-                    var handle = CreateFile(directory, requireListing && directory == chain[chain.Count - 1] ? 0x81u : 0x80u,
+                    bool list = requireListing && (directory == chain[chain.Count - 1] ||
+                        (listFrom != null && directory.Length >= listFrom.Length));
+                    var handle = CreateFile(directory, list ? 0x81u : 0x80u,
                         3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
                     handles.Add(handle);
                     if (handle.IsInvalid) throw new UnauthorizedAccessException();
@@ -1788,16 +1805,54 @@ public sealed class WebFolderServer : IDisposable
             catch (UnauthorizedAccessException) { continue; }
             catch (IOException) { continue; }
             object scan = index == null ? null : index.Summary(path);
-            if (index != null && !index.Complete && context.Request.QueryString["summary"] == "1")
+            if (index != null && !index.Complete && (context.Request.QueryString["summary"] == "1" ||
+                context.Request.Headers["X-Library-Feed"] == "1"))
                 QueueAccount(grant, context.Request.Headers["X-Library-Type"] == "audio", index);
             entries.Add(new { name = grant.Name, url = ShareUrl(grant), directory = true,
                 size = (long?)null, modified = (string)null,
                 revision = index == null ? null : index.Id + "-" + index.Revision,
-                scanning = index != null && index.Scanning, scan = scan });
+                scanning = index != null && index.Scanning, feed = scan != null, scan = scan });
         }
         Json(context, 200, new { name = "Shared folders", path = "/", parent = (string)null,
             share = (string)null, canWrite = false, csrf = csrf, entries = entries,
             user = WindowsIdentity.GetCurrent().Name, truncated = false });
+    }
+
+    // Serve file metadata from the signed-in account's index. The client
+    // supplies only a folder offset, never a filesystem path or a cache scope.
+    private static object MediaPage(LibraryIndex index, string root, bool videosOnly, int offset)
+    {
+        var paths = index.FeedPaths(videosOnly);
+        var results = new List<object>();
+        int files = 0, checkedFolders = 0, skipped = 0;
+        string prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        while (offset < paths.Length && checkedFolders < 64 && files < 512)
+        {
+            checkedFolders++;
+            string path = paths[offset++];
+            if (!String.Equals(path, root, StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+            try
+            {
+                using (var held = new DirectoryLocks(path, true, root))
+                {
+                    FolderSnapshot snapshot = index.Peek(path, LibraryIndex.Stamp(path));
+                    if (snapshot == null) { skipped++; continue; }
+                    var entries = new List<object>();
+                    foreach (var entry in snapshot.Entries)
+                    {
+                        if (entry.directory || (videosOnly && !LibraryVideo.IsMatch(Path.GetExtension(entry.name)))) continue;
+                        entries.Add(new { entry.name, entry.size, entry.modified });
+                    }
+                    files += entries.Count;
+                    string[] parts = path.Length <= prefix.Length ? new string[0] :
+                        path.Substring(prefix.Length).Split(Path.DirectorySeparatorChar);
+                    results.Add(new { parts = parts, entries = entries });
+                }
+            }
+            catch (Exception e) { if (!ScanError(e)) throw; skipped++; }
+        }
+        return new { folders = results, next = offset < paths.Length ? (int?)offset : null, skipped = skipped };
     }
 
     // A machine catalog is only a source of candidate names. Callers hold
@@ -1925,6 +1980,17 @@ public sealed class WebFolderServer : IDisposable
                 bool summary = context.Request.QueryString["summary"] == "1";
                 bool audioOnly = library != null && context.Request.Headers["X-Library-Type"] == "audio";
                 LibraryIndex index = library == null ? null : IndexFor(grant, audioOnly);
+                string feed = context.Request.QueryString["feed"];
+                if (feed != null)
+                {
+                    int offset;
+                    if (index == null || parts.Count != 0 || library != "read" ||
+                        (feed != "videos" && feed != "media") ||
+                        !Int32.TryParse(context.Request.QueryString["offset"], out offset) || offset < 0)
+                    { response.StatusCode = 400; return; }
+                    Json(context, 200, MediaPage(index, path, feed == "videos", offset));
+                    return;
+                }
                 long before = index == null ? 0 : index.Revision;
                 string stamp = index == null ? null : LibraryIndex.Stamp(path);
                 if (index != null && library != "refresh")

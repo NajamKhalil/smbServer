@@ -92,10 +92,19 @@ try {
     $index.Put($paths[1], $index.Revision, $indexType::Stamp($paths[1]), $child)
     $complete = $index.Summary($share)
     Assert ($complete.done -eq 3 -and $complete.saved -eq 3 -and $complete.total -eq 3 -and $complete.videos -eq 1) 'Another device cannot reuse the completed scan.'
+    $feed = [WebFolderServer].GetMethod('MediaPage',[Reflection.BindingFlags]'NonPublic,Static')
+    $videos = $feed.Invoke($null,[object[]]@($index, [string]$share, $true, 0))
+    Assert ($videos.folders.Count -eq 1 -and $videos.folders[0].parts[0] -eq 'added' -and $videos.folders[0].entries[0].name -eq 'new.avi') 'Video feed returned the wrong media.'
+    $all = $feed.Invoke($null,[object[]]@($index, [string]$share, $false, 0))
+    Assert ($all.folders.Count -eq 2 -and $all.skipped -eq 0 -and $null -eq $all.next) 'Incomplete photo feed.'
+    $tail = $feed.Invoke($null,[object[]]@($index, [string]$share, $false, 1))
+    Assert ($tail.folders.Count -eq 1 -and $tail.folders[0].entries[0].name -eq $all.folders[1].entries[0].name) 'Incorrect page offset.'
     $before = $index.Revision
     Set-Content -LiteralPath (Join-Path $paths[0] $name) -Value 'live edit'
     for ($i=0; $i -lt 50 -and $index.Revision -eq $before; $i++) { Start-Sleep -Milliseconds 100 }
     Assert ($null -eq (Read-TestFolder $paths[0])) 'Live update missed.'
+    $after = $feed.Invoke($null,[object[]]@($index, [string]$share, $false, 0))
+    Assert ($after.folders.Count -eq 1 -and $after.skipped -eq 1) 'Invalidated listing still visible in the feed.'
     Assert ($index.Summary($share).done -lt 3) 'Stale totals returned after a live change.'
     Close-TestLibrary
     Open-TestLibrary 'account-a|share'

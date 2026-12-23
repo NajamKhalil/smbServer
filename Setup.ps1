@@ -194,7 +194,7 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.15.4'
+        DisplayVersion = '1.15.5'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
         DisplayIcon = "$appIcon,0"

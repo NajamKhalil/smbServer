@@ -292,7 +292,11 @@ reads file metadata without generating thumbnails or converting media.
 
 The launcher reuses the server's scan totals for each account and share across
 page reloads and devices. A completed, current share needs only a root check.
-Opening a media app still loads its file listings with permission checks.
+Opening a media app loads batches from indexed folders containing matching
+media. The server checks access to each folder and its parents before sending
+file details. The scan bar counts indexed media. The grid fills as batches
+arrive, even while other folders are still being scanned. If the index is
+unavailable, direct folder listings also appear progressively.
 After a server restart the worker validates SQLite listings and fills gaps.
 After sign-in the launcher requests account-specific counts and polls every
 two seconds while the server builds them. MyPhotos and MyTube share one traversal and MyMusic
@@ -431,7 +435,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.15.4.exe
+dist/SMB-Share-Manager-Setup-1.15.5.exe
 dist/SHA256SUMS.txt
 ```
 
