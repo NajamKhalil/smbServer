@@ -43,12 +43,20 @@
       </div>
       <h1 id="watch-title"></h1>
       <div class="watch-info">
+        <button id="watch-channel" hidden></button>
         <span id="watch-details"></span>
         <button id="watch-save" aria-pressed="false"></button>
         <a id="watch-download"><span data-icon="download"></span>Download</a>
       </div>
     </section>
     <div id="media-feed">
+    <section id="tube-channels" hidden aria-labelledby="channels-heading">
+      <div class="channel-heading">
+        <h2 id="channels-heading">Channels</h2>
+        <button id="channel-toggle" aria-controls="channel-list" aria-expanded="false">Show all</button>
+      </div>
+      <div id="channel-list"></div>
+    </section>
     <section id="music-home" hidden aria-label="Music library">
       <div class="music-intro">
         <div class="album-sleeve" aria-hidden="true"><span data-icon="music"></span></div>

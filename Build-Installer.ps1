@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$version = '1.15.3'
+$version = '1.15.4'
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'

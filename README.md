@@ -253,6 +253,10 @@ media type, and open an item to browse or download it. The gallery uses the
 same preview limits and 5,000-entry per-folder listing limit as MyDrive.
 
 **MyTube** (`/MyTube`) shows videos from the same shares and subfolders.
+Each folder containing at least two videos directly appears under **Channels**.
+Subfolders qualify independently. Select a channel to browse or autoplay just
+its videos. The channel button beneath a playing video opens its folder's
+channel. **All videos** also includes videos from single-video folders.
 Search by file or folder name, filter by folder, or sort by date or title.
 Select a video to watch it, download the original, or choose another video
 from **Up next**. Turn on **Autoplay** to play through the remaining results.
@@ -427,7 +431,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.15.3.exe
+dist/SMB-Share-Manager-Setup-1.15.4.exe
 dist/SHA256SUMS.txt
 ```
 

@@ -1031,6 +1031,80 @@ function startMediaLibrary() {
     sort.onchange = renderLibrary;
   }
   let playing = null, playback = null;
+  const channels = new Map();
+  let expanded = false;
+  function groupChannels() {
+    channels.clear();
+    for (const item of library) {
+      if (!channels.has(item.folderUrl)) {
+        const parts = item.folder.split(' / ');
+        channels.set(item.folderUrl, {url:item.folderUrl, name:parts.pop(), parent:parts.join(' / '), count:0});
+      }
+      channels.get(item.folderUrl).count++;
+    }
+    for (const [url, channel] of channels) if (channel.count < 2) channels.delete(url);
+    if (!scanning && history.state?.channel && !channels.has(history.state.channel)) {
+      history.replaceState({video:history.state.video}, '', location.pathname);
+    }
+  }
+  function openChannel(channel) {
+    history.pushState(channel ? {channel:channel.url} : null, '', location.pathname);
+    search.value = folder.value = '';
+    savedOnly = false;
+    $('tube-saved').setAttribute('aria-pressed', 'false');
+    if (playing) watch(null);
+    else renderLibrary();
+    window.scrollTo(0,0);
+    (channel ? $('channel-toggle') : $('channel-list').querySelector('button'))?.focus({preventScroll:true});
+  }
+  function channelBadge(channel) {
+    const initials = channel.name.split(/\s+/).slice(0,2).map(word => Array.from(word)[0]).join('');
+    const badge = text('span', initials.toUpperCase(), 'channel-avatar');
+    badge.setAttribute('aria-hidden', 'true');
+    let hash = 0;
+    for (const letter of channel.url) hash = (hash * 31 + letter.charCodeAt(0)) % 6;
+    badge.dataset.tint = hash;
+    return badge;
+  }
+  function renderChannels(active) {
+    const section = $('tube-channels'), toggle = $('channel-toggle');
+    const source = playing && channels.get(playing.folderUrl);
+    $('watch-channel').hidden = !source;
+    if (source) {
+      $('watch-channel').replaceChildren(channelBadge(source), text('span',source.name));
+      $('watch-channel').title = 'View channel · ' + playing.folder;
+      $('watch-channel').onclick = () => openChannel(source);
+    }
+    $('back-videos').textContent = active ? '← Back to channel' : '← All videos';
+    folder.hidden = !!active;
+    if (!playing) document.title = active ? active.name + ' · MyTube' : 'MyTube · SMB Share Manager';
+    section.hidden = !!playing || (!active && savedOnly);
+    if (section.hidden) return;
+    const matches = new Set(visibleEntries.map(item => item.folderUrl));
+    const list = active ? [active] : [...channels.values()].filter(channel => matches.has(channel.url));
+    section.hidden = !list.length;
+    if (!list.length) return;
+    $('channels-heading').textContent = active ? 'Channel' : 'Channels (' + list.length + ')';
+    toggle.hidden = !active && list.length <= 4;
+    toggle.textContent = active ? '← All videos' : expanded ? 'Show fewer' : 'Show all';
+    toggle.setAttribute('aria-expanded', String(!active && expanded));
+    toggle.onclick = () => {
+      if (active) openChannel(null);
+      else { expanded = !expanded; renderChannels(null); }
+    };
+    const fragment = document.createDocumentFragment();
+    for (const channel of expanded ? list : list.slice(0,4)) {
+      const card = text(active ? 'div' : 'button', '', 'channel-card');
+      const info = text('span', '', 'channel-info');
+      info.append(text('strong',channel.name),text('span',channel.count + ' videos'));
+      if (channel.parent) info.append(text('small',channel.parent));
+      card.title = [channel.parent,channel.name].filter(Boolean).join(' / ');
+      card.append(channelBadge(channel),info);
+      if (!active) card.onclick = () => openChannel(channel);
+      fragment.append(card);
+    }
+    $('channel-list').replaceChildren(fragment);
+  }
   const watched = new Set();
   let saved = new Set(), positions = new Map(), savedOnly = false;
   const storageKey = () => 'lan-tube:' + data.user.toLowerCase();
@@ -1091,10 +1165,13 @@ function startMediaLibrary() {
     };
     timeline.className = 'video-feed';
     $('back-videos').onclick = () => {
-      history.replaceState(null, '', location.pathname);
+      history.replaceState({channel:history.state?.channel}, '', location.pathname);
       watch(null);
     };
-    window.addEventListener('popstate', () => watchFromHistory());
+    window.addEventListener('popstate', () => {
+      if (!playing && !history.state?.video) renderLibrary();
+      else watchFromHistory();
+    });
   }
 
   function watchFromHistory() {
@@ -1103,7 +1180,7 @@ function startMediaLibrary() {
   }
 
   function selectVideo(item) {
-    history.pushState({video:item.url}, '', location.pathname);
+    history.pushState({video:item.url, channel:history.state?.channel}, '', location.pathname);
     watch(item);
   }
 
@@ -1247,8 +1324,10 @@ function startMediaLibrary() {
 
   function renderLibrary(statusOnly = false) {
     const query = search.value.trim().toLowerCase();
+    const channel = tubeApp && channels.get(history.state?.channel);
     visibleEntries = library.filter(item =>
-      item.url.startsWith(folder.value) && (!kind.value || previewKind(item) === kind.value) &&
+      (channel ? item.folderUrl === channel.url : item.url.startsWith(folder.value)) &&
+      (!kind.value || previewKind(item) === kind.value) &&
       (item.folder + '/' + item.name).toLowerCase().includes(query));
     if (tubeApp || musicApp) {
       if (musicApp) visibleEntries = visibleEntries.filter(music.matches);
@@ -1266,6 +1345,7 @@ function startMediaLibrary() {
       (skipped ? ' Some folders could not be read.' : '') +
       (truncated ? ' Some folders exceeded the 5,000-entry limit.' : '');
     if (statusOnly === true) return;
+    if (tubeApp) renderChannels(channel);
     if (musicApp) { music.render(library, visibleEntries); return; }
     observer.disconnect();
     pending.clear();
@@ -1344,7 +1424,7 @@ function startMediaLibrary() {
         if (item.directory) continue;
         const kind = previewKind(item);
         if (musicApp ? kind === 'audio' : kind === 'video' || (!tubeApp && kind === 'image')) {
-          items.push({...item, folder:parent.label, date:new Date(item.modified)});
+          items.push({...item, folder:parent.label, folderUrl:parent.url, date:new Date(item.modified)});
         }
       }
     }
@@ -1354,6 +1434,7 @@ function startMediaLibrary() {
       if (!signal.aborted && !library.length && items.length && !history.state?.video) {
         for (const item of items) library.push(item);
         library.sort(newest);
+        if (tubeApp) groupChannels();
         renderLibrary();
       }
     }
@@ -1380,11 +1461,12 @@ function startMediaLibrary() {
     if (!unchanged) {
       library.length = 0;
       for (const item of items) library.push(item);
+      if (tubeApp) groupChannels();
     }
     if (playing) {
       const current = library.find(entry => entry.url === playing.url);
       if (!current || current.modified !== playing.modified) {
-        history.replaceState(null, '', location.pathname);
+        history.replaceState({channel:history.state?.channel}, '', location.pathname);
         watch(null);
       }
     }

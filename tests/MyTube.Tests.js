@@ -31,6 +31,25 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => [...document.querySelectorAll('.video-card img')].filter(img => img.naturalWidth).length === 2);
     assert.equal(await page.locator('.video-card video').count(), 0);
     const cards = page.locator('.video-card');
+    // The parent contains two videos. Its nested folder has only one.
+    const channels = page.locator('button.channel-card');
+    assert.equal(await channels.count(),1);
+    assert.equal(await channels.locator('strong').innerText(),'Project files');
+    assert.match(await channels.innerText(),/2 videos/);
+    await channels.click();
+    assert.equal(await cards.count(),2);
+    assert.equal(await cards.filter({hasText:'Nested.MP4'}).count(),0);
+    await page.fill('#search','recording');
+    assert.equal(await cards.count(),1);
+    await page.fill('#search','');
+    await cards.filter({hasText:'Clip.mp4'}).click();
+    await page.waitForFunction(() => document.querySelector('#watch-content video')?.readyState >= 1);
+    assert.equal(await cards.count(),1);
+    assert.equal(await cards.locator('strong').innerText(),'Old recording.avi');
+    await page.click('#back-videos');
+    assert.equal(await cards.count(),2);
+    await page.click('#channel-toggle');
+    assert.equal(await cards.count(),3);
     assert.equal(await cards.last().locator('strong').innerText(), 'Nested.MP4');
     assert.equal(nestedRequests, 0);
     await page.selectOption('#tube-sort','old');
@@ -78,6 +97,44 @@ const { chromium } = require('playwright');
     await page.click('#tube-saved');
     assert.equal(await cards.count(), 1);
     assert.equal(await cards.locator('strong').innerText(), 'Clip.mp4');
+    await cards.click();
+    await page.click('#watch-channel');
+    assert.equal(await cards.count(),2);
+    assert.equal(await page.evaluate(() => document.body.scrollWidth),360);
+    await page.reload();
+    await page.waitForSelector('div.channel-card');
+    assert.equal(await cards.count(),2);
+    await page.click('#channel-toggle');
+    await page.goBack();
+    await page.waitForSelector('div.channel-card');
+    assert.equal(await cards.count(),2);
+    await page.click('#channel-toggle');
+    // Distinct paths with the same leaf name remain separate channels.
+    let single = false;
+    await page.route('**/Project%20files/?list=1', async route => {
+      const listing = await (await route.fetch()).json();
+      listing.entries = [];
+      listing.folders = [];
+      for (const name of ['A','B','C','D','E']) {
+        const url = '/Project%20files/' + name + '/Clips/';
+        listing.entries.push({name:name + ' / Clips',url,directory:true});
+        listing.folders.push({url,entries:(single && name === 'E' ? [1] : [1,2]).map(n => ({
+          name:name+n+'.mp4',url:url+n+'.mp4',directory:false,modified:'2025-08-01T12:00:00Z'
+        }))});
+      }
+      await route.fulfill({json:listing});
+    });
+    await page.click('#photo-refresh');
+    await page.getByText('Channels (5)').waitFor();
+    assert.equal(await channels.count(),4);
+    await page.click('#channel-toggle');
+    assert.equal(await channels.count(),5);
+    await page.locator('[title="Project files / E / Clips"]').click();
+    assert.deepEqual(await cards.locator('strong').allTextContents(),['E1.mp4','E2.mp4']);
+    single = true;
+    await page.click('#photo-refresh');
+    await page.getByText('Channels (4)').waitFor();
+    assert.equal(await cards.count(),9);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

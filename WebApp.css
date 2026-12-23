@@ -249,6 +249,36 @@ dialog{background:var(--surface);border:0;border-radius:18px;box-shadow:0 20px 8
 .tube-app .brand{gap:9px;font-weight:650}
 .tube-app .search{margin-inline:auto}
 .tube-app #photo-status{margin-bottom:22px}
+#tube-channels{margin-bottom:24px;padding-bottom:22px;border-bottom:1px solid var(--line)}
+.channel-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.channel-heading h2{font-size:19px;letter-spacing:-.3px;margin:0;font-weight:600}
+#channel-toggle{color:var(--blue);font-weight:500}
+#channel-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:12px}
+.channel-card{display:flex;align-items:center;justify-content:start;gap:14px;min-width:0;background:#202125;padding:14px;border:1px solid #ffffff0d;border-radius:16px;text-align:left}
+button.channel-card:hover:enabled{border-color:#ffffff38;background:#292b31}
+.channel-avatar{flex:none;display:grid;place-items:center;width:54px;aspect-ratio:1;border-radius:50%;font-weight:650;font-size:18px;letter-spacing:-.5px;color:white;background:linear-gradient(135deg,#ce415c,#802153)}
+.channel-avatar[data-tint="1"]{background:linear-gradient(135deg,#6767dc,#413786)}
+.channel-avatar[data-tint="2"]{background:linear-gradient(135deg,#148b7e,#174556)}
+.channel-avatar[data-tint="3"]{background:linear-gradient(135deg,#b36b26,#8c3027)}
+.channel-avatar[data-tint="4"]{background:linear-gradient(135deg,#367acb,#233d80)}
+.channel-avatar[data-tint="5"]{background:linear-gradient(135deg,#a555c5,#5c2f78)}
+.channel-info{display:grid;gap:3px;min-width:0;color:var(--muted);font-size:13px}
+.channel-info strong{font-weight:600;font-size:16px;color:#fafafa}
+.channel-info>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.channel-info small{font-size:12px}
+div.channel-card{grid-column:1/-1;background:linear-gradient(110deg,#302026,#202125 60%);padding:18px}
+div.channel-card strong{font-size:22px;white-space:normal;overflow-wrap:anywhere}
+div.channel-card .channel-avatar{width:66px;font-size:22px}
+#watch-channel{padding:4px 12px 4px 4px;max-width:100%;font-weight:600;color:white;overflow-wrap:anywhere}
+#watch-channel .channel-avatar{width:34px;font-size:13px}
+@media(max-width:550px){
+  #channel-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  button.channel-card{flex-direction:column;align-items:start;gap:8px;padding:12px}
+  button.channel-card:only-child{flex-direction:row;align-items:center;grid-column:1/-1}
+  .channel-info{max-width:100%}
+  .channel-avatar{width:42px;font-size:15px}
+  .channel-info strong{font-size:14px}
+}
 .video-feed{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:26px 18px}
 .video-card{display:flex;flex-direction:column;align-items:stretch;justify-content:start;gap:11px;text-align:left;min-width:0;padding:0;border-radius:14px}
 .video-card:hover:enabled{background:transparent}
