@@ -114,7 +114,6 @@ internal static class MediaTools
     private static bool searched;
     private static string cacheRoot;
     private static readonly Dictionary<string, DateTime> LastCleanup = new Dictionary<string, DateTime>();
-    private static readonly Semaphore ThumbnailSlots = new Semaphore(2, 2);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct StartupInfo
@@ -502,56 +501,15 @@ internal static class MediaTools
     }
 
     // The caller keeps the source open under impersonation until the response is sent.
-    public static string Thumbnail(string input, string sid, Func<WindowsIdentity> logon, out bool busy)
+    // Browsing a grid must never launch a process or log on interactively.
+    // Preserve existing per-account thumbnails from earlier installations.
+    public static string CachedThumbnail(string input, string sid)
     {
-        busy = false;
         string directory;
         using (WindowsIdentity.Impersonate(IntPtr.Zero)) directory = UserDirectory(sid);
         var info = new FileInfo(input);
         string output = Path.Combine(directory, Key(input, info.Length, info.LastWriteTimeUtc.Ticks) + ".thumb");
-        Cleanup(directory);
-        if (File.Exists(output)) return output;
-        string tool = FFmpegPath();
-        if (tool == null) return null;
-        if (!ThumbnailSlots.WaitOne(250)) { busy = true; return null; }
-        string part = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".part.jpg");
-        try
-        {
-            if (File.Exists(output)) return output;
-            using (var identity = logon())
-            {
-                if (identity == null) return null;
-                bool timedOut;
-                int seconds = 0;
-                string args = "-nostdin -hide_banner -nostats -n -threads 1 -protocol_whitelist file " +
-                    "-format_whitelist mov,matroska,webm,avi,asf,flv,mpeg,mpegts,ogg,rm,dv,mxf " +
-                    "-i \"" + input + "\" -map 0:V:0 -an -sn -dn -frames:v 1 -filter_threads 1 " +
-                    "-vf \"scale=480:360:force_original_aspect_ratio=decrease,thumbnail=12\" " +
-                    "-threads 1 -q:v 4 -update 1 \"" + part + "\"";
-                int result;
-                // The service launches the process with the signed-in user's explicit token.
-                using (WindowsIdentity.Impersonate(IntPtr.Zero))
-                    result = RunTool(identity, tool, args, null, delegate(string line) {
-                        Match match = DurationRx.Match(line);
-                        if (match.Success)
-                            seconds = Int32.Parse(match.Groups[1].Value) * 3600 + Int32.Parse(match.Groups[2].Value) * 60 +
-                                Int32.Parse(match.Groups[3].Value.Substring(0, 2));
-                    }, 15000, out timedOut);
-                if (timedOut || result != 0 || !File.Exists(part)) return null;
-                // Store duration and JPEG together, publishing only complete results.
-                using (var stream = new FileStream(part, FileMode.Append, FileAccess.Write, FileShare.None))
-                    stream.Write(BitConverter.GetBytes(seconds), 0, 4);
-                try { File.Move(part, output); }
-                catch (IOException) { if (!File.Exists(output)) throw; }
-                return output;
-            }
-        }
-        catch (Win32Exception) { return null; }
-        finally
-        {
-            ThumbnailSlots.Release();
-            try { File.Delete(part); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
+        return File.Exists(output) ? output : null;
     }
 
     private static string Key(string path, long length, long ticks)
@@ -884,6 +842,7 @@ public sealed class WebFolderServer : IDisposable
     {
         public List<LibraryEntry> Entries;
         public bool Truncated;
+        public bool Incomplete;
         public string Version = Guid.NewGuid().ToString("N");
         [ScriptIgnore]
         public DateTime Created = DateTime.UtcNow;
@@ -901,9 +860,94 @@ public sealed class WebFolderServer : IDisposable
         private bool disposed;
         private readonly Dictionary<string, FolderSnapshot> folders =
             new Dictionary<string, FolderSnapshot>(StringComparer.OrdinalIgnoreCase);
+        // Keep only counts and child paths for launcher checks. Full listings
+        // can exceed the in-memory entry limit and still be available in SQLite.
+        private sealed class Counts
+        {
+            public DateTime Checked;
+            public bool Saved, Limited;
+            public int Files, Videos;
+            public readonly List<string> Children = new List<string>();
+        }
+        private readonly Dictionary<string, Counts> counts =
+            new Dictionary<string, Counts>(StringComparer.OrdinalIgnoreCase);
+        private object summary;
+        private string summaryRoot;
+        private DateTime summaryExpires;
+        public volatile bool Complete;
+
+        public object Summary(string root)
+        {
+            lock (folders)
+            {
+                if (Failed || disposed) return null;
+                if (summary != null && summaryRoot == root && DateTime.UtcNow < summaryExpires)
+                    return summary;
+                Complete = false;
+                int done = 0, missing = 0, saved = 0, limited = 0, files = 0, videos = 0;
+                var pending = new Stack<string>();
+                pending.Push(root);
+                DateTime oldest = DateTime.UtcNow;
+                while (pending.Count != 0)
+                {
+                    Counts item;
+                    if (!counts.TryGetValue(pending.Pop(), out item))
+                    {
+                        missing++;
+                        continue;
+                    }
+                    done++;
+                    if (item.Checked < oldest) oldest = item.Checked;
+                    if (item.Saved) saved++;
+                    if (item.Limited) limited++;
+                    files += item.Files;
+                    videos += item.Videos;
+                    foreach (string child in item.Children) pending.Push(child);
+                }
+                if (done == 0) return null;
+                summaryRoot = root;
+                summaryExpires = oldest.AddMinutes(10);
+                bool recheck = summaryExpires <= DateTime.UtcNow;
+                Complete = !recheck && missing == 0;
+                summary = new { done = done, total = done + missing, saved = saved, limited = limited,
+                    files = files, videos = videos, recheck = recheck };
+                return summary;
+            }
+        }
+
         private long revision;
         private int count;
         public volatile bool Failed;
+        public volatile LibraryIndex Catalog;
+        public bool Machine;
+        public volatile bool Scanning;
+        public DateTime RetryAfter;
+        private readonly HashSet<string> dirty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public string[] TakeChanges()
+        {
+            lock (folders)
+            {
+                var paths = new List<string>(dirty);
+                dirty.Clear();
+                return paths.ToArray();
+            }
+        }
+        public bool Known(string path)
+        {
+            lock (folders) return counts.ContainsKey(path);
+        }
+        public FolderSnapshot Peek(string path, string stamp)
+        {
+            lock (folders)
+            {
+                FolderSnapshot value;
+                if (Failed || disposed) return null;
+                if (folders.TryGetValue(path, out value) && value.Stamp == stamp) return value;
+                // Large catalogs can exceed the RAM limit. Validate names from
+                // disk before combining them with a path under another account.
+                return counts.ContainsKey(path) ? ReadStored(path, "", stamp) : null;
+            }
+        }
         public readonly string Id = Guid.NewGuid().ToString("N");
         public long Revision { get { lock (folders) return revision; } }
 
@@ -939,19 +983,25 @@ public sealed class WebFolderServer : IDisposable
                 if (disposed) return;
                 revision++;
                 // A moved directory or changed inherited ACL affects descendants.
-                if (folders.ContainsKey(path))
+                if (counts.ContainsKey(path) || folders.ContainsKey(path))
                 {
                     string prefix = path + Path.DirectorySeparatorChar;
-                    foreach (string child in new List<string>(folders.Keys))
+                    var descendants = new HashSet<string>(counts.Keys, StringComparer.OrdinalIgnoreCase);
+                    descendants.UnionWith(folders.Keys);
+                    foreach (string child in descendants)
                         if (child.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) Forget(child);
                     Forget(path);
                 }
-                Forget(Path.GetDirectoryName(path));
+                string parent = Path.GetDirectoryName(path);
+                Forget(parent);
+                if (Machine && parent != null) dirty.Add(parent);
             }
         }
         private void Forget(string path)
         {
             if (path == null) return;
+            summary = null;
+            counts.Remove(path);
             Remove(path);
             if (store != null) store.Forget(scope, path.ToUpperInvariant());
         }
@@ -962,7 +1012,7 @@ public sealed class WebFolderServer : IDisposable
             count -= old.Entries.Count;
             folders.Remove(path);
         }
-        private void Clear() { folders.Clear(); count = 0; revision++; }
+        private void Clear() { folders.Clear(); counts.Clear(); summary = null; count = 0; revision++; }
         public static string Stamp(string path)
         {
             var directory = new DirectoryInfo(path);
@@ -976,35 +1026,66 @@ public sealed class WebFolderServer : IDisposable
 
         public FolderSnapshot Get(string path, string url, string stamp)
         {
+            return Load(path, url, stamp, false);
+        }
+
+        private FolderSnapshot ReadStored(string path, string url, string stamp)
+        {
+            if (store == null) return null;
+            string json = store.Read(scope, path.ToUpperInvariant(), stamp);
+            if (json == null) return null;
+            try
+            {
+                var result = Serializer().Deserialize<FolderSnapshot>(json);
+                if (result == null || result.Entries == null || result.Entries.Count > 5000) return null;
+                foreach (var entry in result.Entries)
+                {
+                    if (entry == null || String.IsNullOrEmpty(entry.name)) return null;
+                    ValidateName(entry.name);
+                    entry.url = url + Uri.EscapeDataString(entry.name) + (entry.directory ? "/" : "");
+                }
+                result.Stamp = stamp;
+                result.Saved = true;
+                return result;
+            }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        public FolderSnapshot Load(string path, string url, string stamp, bool background)
+        {
             lock (folders)
             {
                 if (Failed || disposed) return null;
                 FolderSnapshot result;
                 if (folders.TryGetValue(path, out result) && result.Stamp == stamp &&
                     DateTime.UtcNow - result.Created < TimeSpan.FromMinutes(10)) return result;
-                if (store == null) return null;
-                string json = store.Read(scope, path.ToUpperInvariant(), stamp);
-                if (json == null) return null;
-                try
+                result = ReadStored(path, url, stamp);
+                if (result == null) return null;
+                if (background)
                 {
-                    result = Serializer().Deserialize<FolderSnapshot>(json);
-                    if (result == null || result.Entries == null || result.Entries.Count > 5000) return null;
-                    foreach (var entry in result.Entries)
-                    {
-                        if (entry == null || String.IsNullOrEmpty(entry.name)) return null;
-                        ValidateName(entry.name);
-                        entry.url = url + Uri.EscapeDataString(entry.name) + (entry.directory ? "/" : "");
-                    }
+                    // A single low-priority worker validates restored metadata.
+                    // Never enqueue a thread-pool work item per folder at login.
+                    if (!CurrentMetadata(path, result)) { Forget(path); return null; }
                 }
-                catch (ArgumentException) { return null; }
-                catch (InvalidOperationException) { return null; }
-                catch (UnauthorizedAccessException) { return null; }
-                result.Stamp = stamp;
-                result.Saved = true;
                 Remember(path, result);
-                VerifyMetadata(path, result);
+                if (!background) VerifyMetadata(path, result);
                 return result;
             }
+        }
+
+        private static bool CurrentMetadata(string path, FolderSnapshot snapshot)
+        {
+            foreach (var item in snapshot.Entries)
+            {
+                if (item.directory) continue;
+                var file = new FileInfo(Path.Combine(path, item.name));
+                if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    file.Length != item.size || file.LastWriteTimeUtc.ToString("o") != item.modified)
+                    return false;
+            }
+            return true;
         }
 
         // In-place edits can leave the directory timestamp untouched. Check
@@ -1022,17 +1103,7 @@ public sealed class WebFolderServer : IDisposable
                             using (identity.Impersonate())
                             using (var locks = new DirectoryLocks(path, true))
                             {
-                                foreach (var item in snapshot.Entries)
-                                {
-                                    if (item.directory) continue;
-                                    var file = new FileInfo(Path.Combine(path, item.name));
-                                    if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                                        file.Length != item.size || file.LastWriteTimeUtc.ToString("o") != item.modified)
-                                    {
-                                        Expire(path, snapshot);
-                                        break;
-                                    }
-                                }
+                                if (!CurrentMetadata(path, snapshot)) Expire(path, snapshot);
                             }
                         }
                         catch (IOException) { Expire(path, snapshot); }
@@ -1053,6 +1124,19 @@ public sealed class WebFolderServer : IDisposable
         }
         private void Remember(string path, FolderSnapshot value)
         {
+            summary = null;
+            if (counts.Count >= 100000) counts.Clear();
+            var totals = new Counts { Checked = value.Created, Saved = value.Saved, Limited = value.Truncated };
+            foreach (var entry in value.Entries)
+            {
+                if (entry.directory) totals.Children.Add(Path.Combine(path, entry.name));
+                else
+                {
+                    totals.Files++;
+                    if (LibraryVideo.IsMatch(Path.GetExtension(entry.name))) totals.Videos++;
+                }
+            }
+            counts[path] = totals;
             Remove(path);
             if (count + value.Entries.Count > 50000 || folders.Count >= 10000) return;
             folders[path] = value;
@@ -1062,11 +1146,16 @@ public sealed class WebFolderServer : IDisposable
         {
             lock (folders)
             {
-                if (Failed || disposed || before != revision || stamp != Stamp(path)) return;
+                if (Failed || disposed) return;
+                if (before != revision || stamp != Stamp(path))
+                {
+                    if (Machine) dirty.Add(path);
+                    return;
+                }
                 value.Stamp = stamp;
-                Remember(path, value);
                 if (store != null)
                     value.Saved = store.Save(scope, path.ToUpperInvariant(), stamp, Serializer().Serialize(value));
+                Remember(path, value);
             }
         }
         public void Dispose()
@@ -1074,6 +1163,180 @@ public sealed class WebFolderServer : IDisposable
             lock (folders) disposed = true;
             watcher.Dispose();
         }
+    }
+
+    // One worker serves all shares round-robin. Host jobs have no user token.
+    // Account projections retain a duplicated network token for one pass only.
+    private sealed class ScanJob : IDisposable
+    {
+        public BrowserGrant Grant;
+        public bool Audio, Full;
+        public LibraryIndex Index;
+        public WindowsIdentity Identity;
+        public int Generation;
+        public DateTime Next, ValidateAccess;
+        public readonly Queue<string> Pending = new Queue<string>();
+        public void Dispose()
+        {
+            if (Identity != null) Identity.Dispose();
+            Index.Scanning = false;
+        }
+    }
+
+    private readonly Queue<ScanJob> work = new Queue<ScanJob>();
+    private readonly Dictionary<string, LibraryIndex> catalogs = new Dictionary<string, LibraryIndex>();
+    private Thread scanner;
+    private volatile bool stopping;
+    private int generation;
+
+    private static string CatalogKey(BrowserGrant grant, bool audio)
+    {
+        return (audio ? "catalog-audio|" : "catalog-visual|") + grant.Name + "|" + grant.Root;
+    }
+
+    private void StartCatalog(BrowserGrant grant, bool audio)
+    {
+        string key = CatalogKey(grant, audio);
+        try
+        {
+            string root = Resolve(grant.Root, new string[0]);
+            using (var held = new DirectoryLocks(root, true))
+            {
+                var index = new LibraryIndex(root, key, mediaIndex) { Machine = true };
+                catalogs.Add(key, index);
+                work.Enqueue(new ScanJob { Grant = grant, Index = index, Audio = audio, Generation = generation });
+            }
+        }
+        catch (Exception e)
+        {
+            if (!ScanError(e)) throw;
+        }
+    }
+
+    private static bool ScanError(Exception e)
+    {
+        return e is IOException || e is UnauthorizedAccessException || e is ArgumentException ||
+            e is Win32Exception || e is System.Security.SecurityException || e is InvalidOperationException ||
+            e is NotSupportedException;
+    }
+
+    private void QueueAccount(BrowserGrant grant, bool audio, LibraryIndex index)
+    {
+        lock (sync)
+        {
+            if (stopping || scanner == null || index.Scanning || index.Failed ||
+                DateTime.UtcNow < index.RetryAfter || !indexes.ContainsValue(index)) return;
+            var job = new ScanJob { Grant = grant, Index = index, Audio = audio, Generation = generation,
+                Identity = WindowsIdentity.GetCurrent(), Full = true };
+            job.Pending.Enqueue(Path.GetFullPath(grant.Root));
+            index.Scanning = true;
+            work.Enqueue(job);
+            Monitor.PulseAll(sync);
+        }
+    }
+
+    private void ScanLoop()
+    {
+        while (!stopping)
+        {
+            ScanJob job = null;
+            lock (sync)
+            {
+                for (int n = work.Count; n > 0; --n)
+                {
+                    var candidate = work.Dequeue();
+                    if (candidate.Next <= DateTime.UtcNow) { job = candidate; break; }
+                    work.Enqueue(candidate);
+                }
+                if (job == null) { Monitor.Wait(sync, 500); continue; }
+            }
+            bool more = false;
+            try
+            {
+                if (job.Identity == null) more = ScanStep(job);
+                else using (job.Identity.Impersonate()) more = ScanStep(job);
+            }
+            catch (Exception e)
+            {
+                // A disconnected volume, access change or malformed path must
+                // not terminate the tray application or block other shares.
+                Trace.TraceWarning("Media indexing paused: " + e.GetType().Name);
+                job.Next = DateTime.UtcNow.AddSeconds(30);
+                more = job.Identity == null;
+            }
+            lock (sync)
+            {
+                if (stopping || job.Generation != generation) job.Dispose();
+                else if (job.Index.Failed && job.Identity == null)
+                {
+                    job.Dispose();
+                    job.Index.Dispose();
+                    catalogs.Remove(CatalogKey(job.Grant, job.Audio));
+                    StartCatalog(job.Grant, job.Audio);
+                }
+                else if (more) work.Enqueue(job);
+                else
+                {
+                    job.Index.RetryAfter = DateTime.UtcNow.AddSeconds(30);
+                    job.Dispose();
+                }
+            }
+            Thread.Sleep(8);
+        }
+    }
+
+    private bool ScanStep(ScanJob job)
+    {
+        LibraryIndex index = job.Index;
+        if (index.Failed) return false;
+        string root = Path.GetFullPath(job.Grant.Root);
+        if (job.Identity == null && job.Pending.Count == 0)
+        {
+            string[] changed = index.TakeChanges();
+            job.Full = DateTime.UtcNow >= job.ValidateAccess;
+            if (job.Full)
+            {
+                job.Pending.Enqueue(root);
+                job.ValidateAccess = DateTime.UtcNow.AddMinutes(10);
+            }
+            else foreach (string path in changed) job.Pending.Enqueue(path);
+            if (job.Pending.Count == 0) { job.Next = DateTime.UtcNow.AddSeconds(1); return true; }
+        }
+        if (job.Identity != null && DateTime.UtcNow >= job.ValidateAccess)
+        {
+            if (!SharePermissions.Allows(job.Grant, false)) return false;
+            job.ValidateAccess = DateTime.UtcNow.AddSeconds(10);
+        }
+        string folder = job.Pending.Dequeue();
+        string prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!String.Equals(folder, root, StringComparison.OrdinalIgnoreCase) &&
+            !folder.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+        try
+        {
+            using (var held = new DirectoryLocks(folder, true))
+            {
+                string url = ShareUrl(job.Grant);
+                if (folder.Length > prefix.Length)
+                    foreach (string part in folder.Substring(prefix.Length).Split(Path.DirectorySeparatorChar))
+                        url += Uri.EscapeDataString(part) + "/";
+                long before = index.Revision;
+                string stamp = LibraryIndex.Stamp(folder);
+                var listing = index.Load(folder, url, stamp, true);
+                if (listing == null)
+                {
+                    listing = ReadListing(folder, url, true, job.Audio, index.Catalog, stamp);
+                    index.Put(folder, before, stamp, listing);
+                }
+                foreach (var entry in listing.Entries)
+                {
+                    if (!entry.directory) continue;
+                    string child = Path.Combine(folder, entry.name);
+                    if (job.Full || !index.Known(child)) job.Pending.Enqueue(child);
+                }
+            }
+        }
+        catch (Exception e) { if (!ScanError(e)) throw; }
+        return job.Identity == null || job.Pending.Count != 0;
     }
 
     private readonly Dictionary<string, LibraryIndex> indexes = new Dictionary<string, LibraryIndex>();
@@ -1087,12 +1350,20 @@ public sealed class WebFolderServer : IDisposable
             LibraryIndex index;
             if (indexes.TryGetValue(key, out index))
             {
-                if (!index.Failed) return index;
+                if (!index.Failed)
+                {
+                    LibraryIndex source;
+                    catalogs.TryGetValue(CatalogKey(grant, audioOnly), out source);
+                    index.Catalog = source;
+                    return index;
+                }
                 index.Dispose();
                 indexes.Remove(key);
             }
             if (indexes.Count >= 32) return null;
-            try { return indexes[key] = new LibraryIndex(grant.Root, key, mediaIndex); }
+            LibraryIndex catalog;
+            catalogs.TryGetValue(CatalogKey(grant, audioOnly), out catalog);
+            try { return indexes[key] = new LibraryIndex(grant.Root, key, mediaIndex) { Catalog = catalog }; }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
             catch (ArgumentException) { return null; }
@@ -1101,6 +1372,10 @@ public sealed class WebFolderServer : IDisposable
     }
     private void ClearIndexes()
     {
+        generation++;
+        while (work.Count != 0) work.Dequeue().Dispose();
+        foreach (LibraryIndex catalog in catalogs.Values) catalog.Dispose();
+        catalogs.Clear();
         foreach (LibraryIndex index in indexes.Values) index.Dispose();
         indexes.Clear();
     }
@@ -1219,7 +1494,22 @@ public sealed class WebFolderServer : IDisposable
                     previous.Name != pair.Value.Name) { changed = true; break; }
             }
             grants = next;
-            if (changed) ClearIndexes();
+            if (!stopping)
+            {
+                if (changed) ClearIndexes();
+                foreach (BrowserGrant grant in next.Values)
+                {
+                    if (!catalogs.ContainsKey(CatalogKey(grant, false))) StartCatalog(grant, false);
+                    if (!catalogs.ContainsKey(CatalogKey(grant, true))) StartCatalog(grant, true);
+                }
+                if (scanner == null && next.Count > 0)
+                {
+                    scanner = new Thread(ScanLoop) { IsBackground = true,
+                        Name = "SMB media index", Priority = ThreadPriority.BelowNormal };
+                    using (ExecutionContext.SuppressFlow()) scanner.Start();
+                }
+                Monitor.PulseAll(sync);
+            }
         }
     }
 
@@ -1484,10 +1774,11 @@ public sealed class WebFolderServer : IDisposable
         foreach (var grant in snapshot)
         {
             LibraryIndex index = null;
+            string path;
             try
             {
                 if (!SharePermissions.Allows(grant, false)) continue;
-                string path = Resolve(grant.Root, new string[0]);
+                path = Resolve(grant.Root, new string[0]);
                 using (var locks = new DirectoryLocks(path, true))
                 {
                     if (context.Request.Headers["X-Library"] != null)
@@ -1496,13 +1787,62 @@ public sealed class WebFolderServer : IDisposable
             }
             catch (UnauthorizedAccessException) { continue; }
             catch (IOException) { continue; }
+            object scan = index == null ? null : index.Summary(path);
+            if (index != null && !index.Complete && context.Request.QueryString["summary"] == "1")
+                QueueAccount(grant, context.Request.Headers["X-Library-Type"] == "audio", index);
             entries.Add(new { name = grant.Name, url = ShareUrl(grant), directory = true,
                 size = (long?)null, modified = (string)null,
-                revision = index == null ? null : index.Id + "-" + index.Revision });
+                revision = index == null ? null : index.Id + "-" + index.Revision,
+                scanning = index != null && index.Scanning, scan = scan });
         }
         Json(context, 200, new { name = "Shared folders", path = "/", parent = (string)null,
             share = (string)null, canWrite = false, csrf = csrf, entries = entries,
             user = WindowsIdentity.GetCurrent().Name, truncated = false });
+    }
+
+    // A machine catalog is only a source of candidate names. Callers hold
+    // DirectoryLocks under their own identity. Re-read attributes and metadata
+    // for every candidate before putting anything in the account's index.
+    private static FolderSnapshot ReadListing(string path, string url, bool media, bool audioOnly,
+        LibraryIndex catalog, string stamp)
+    {
+        IEnumerable<string> children = null;
+        if (catalog != null)
+        {
+            var snapshot = catalog.Peek(path, stamp);
+            if (snapshot != null && !snapshot.Truncated && !snapshot.Incomplete)
+                children = snapshot.Entries.ConvertAll(item => Path.Combine(path, item.name));
+        }
+        if (children == null) children = Directory.EnumerateFileSystemEntries(path);
+        var entries = new List<LibraryEntry>();
+        int displayed = 0;
+        bool truncated = false;
+        bool incomplete = false;
+        foreach (string child in children)
+        {
+            if (!audioOnly && ++displayed > 5000) { truncated = true; break; }
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(child); }
+            catch (UnauthorizedAccessException) { incomplete = true; continue; }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+            string name = Path.GetFileName(child);
+            if (name.StartsWith(".smb-upload-", StringComparison.OrdinalIgnoreCase)) continue;
+            bool directory = (attributes & FileAttributes.Directory) != 0;
+            if (media && !directory && !(audioOnly ? LibraryAudio : LibraryMedia).IsMatch(Path.GetExtension(name))) continue;
+            if (audioOnly && ++displayed > 5000) { truncated = true; break; }
+            try
+            {
+                var info = new FileInfo(child);
+                entries.Add(new LibraryEntry { name = name, url = url + Uri.EscapeDataString(name) + (directory ? "/" : ""),
+                    directory = directory, size = directory ? (long?)null : info.Length,
+                    modified = File.GetLastWriteTimeUtc(child).ToString("o") });
+            }
+            catch (IOException) { incomplete = true; }
+            catch (UnauthorizedAccessException) { incomplete = true; }
+        }
+        return new FolderSnapshot { Entries = entries, Truncated = truncated, Incomplete = incomplete };
     }
 
     private void ServeAuthenticated(HttpListenerContext context)
@@ -1598,43 +1938,17 @@ public sealed class WebFolderServer : IDisposable
                         return;
                     }
                 }
-                var entries = new List<LibraryEntry>();
-                int displayed = 0;
-                bool truncated = false;
-                foreach (string child in Directory.EnumerateFileSystemEntries(path))
-                {
-                    if (!audioOnly && ++displayed > 5000) { truncated = true; break; }
-                    FileAttributes attributes;
-                    try { attributes = File.GetAttributes(child); }
-                    catch (UnauthorizedAccessException) { continue; }
-                    catch (FileNotFoundException) { continue; }
-                    catch (DirectoryNotFoundException) { continue; }
-                    if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    string name = Path.GetFileName(child);
-                    if (name.StartsWith(".smb-upload-", StringComparison.OrdinalIgnoreCase)) continue;
-                    bool directory = (attributes & FileAttributes.Directory) != 0;
-                    if (library != null && !directory && !(audioOnly ? LibraryAudio : LibraryMedia).IsMatch(Path.GetExtension(name))) continue;
-                    if (audioOnly && ++displayed > 5000) { truncated = true; break; }
-                    try
-                    {
-                        var info = new FileInfo(child);
-                        entries.Add(new LibraryEntry { name = name, url = url + Uri.EscapeDataString(name) + (directory ? "/" : ""),
-                            directory = directory, size = directory ? (long?)null : info.Length,
-                            modified = File.GetLastWriteTimeUtc(child).ToString("o") });
-                    }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                }
+                FolderSnapshot result = ReadListing(path, url, library != null, audioOnly,
+                    library == "refresh" || index == null ? null : index.Catalog, stamp);
                 if (library != null)
                 {
-                    var result = new FolderSnapshot { Entries = entries, Truncated = truncated };
                     if (index != null) index.Put(path, before, stamp, result);
                     Json(context, 200, LibraryListing(url, result, false, summary, null));
                     return;
                 }
                 Json(context, 200, new { name = parts.Count == 0 ? grant.Name : parts[parts.Count - 1],
                     path = url, parent = parent, share = grant.Name, canWrite = SharePermissions.Allows(grant, true),
-                    csrf = csrf, entries = entries, user = WindowsIdentity.GetCurrent().Name, truncated = truncated });
+                    csrf = csrf, entries = result.Entries, user = WindowsIdentity.GetCurrent().Name, truncated = result.Truncated });
             }
             else if (context.Request.QueryString["media"] != null)
             {
@@ -1862,10 +2176,15 @@ public sealed class WebFolderServer : IDisposable
             using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 VerifyOpenedPath(source.SafeFileHandle, path);
-                bool busy;
-                string cached = MediaTools.Thumbnail(path, WindowsIdentity.GetCurrent().User.Value,
-                    delegate { return WindowsSignIn.AuthenticateInteractive(requestAccount, requestPassword); }, out busy);
-                if (cached == null) { context.Response.StatusCode = busy ? 503 : 415; return; }
+                string sid = WindowsIdentity.GetCurrent().User.Value;
+                string cached = MediaTools.CachedThumbnail(path, sid);
+                if (cached == null)
+                {
+                    if (MediaTools.OutputFor(path, sid) != null)
+                        context.Response.Headers["X-Thumbnail-Source"] = "converted";
+                    context.Response.StatusCode = 415;
+                    return;
+                }
                 using (var file = new FileStream(cached, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var reader = new BinaryReader(file))
                 {
@@ -2027,6 +2346,9 @@ public sealed class WebFolderServer : IDisposable
 
     public void Dispose()
     {
+        stopping = true;
+        lock (sync) Monitor.PulseAll(sync);
+        if (scanner != null) scanner.Join(3000);
         MediaTools.Stop();
         listener.Close();
         lock (sync)

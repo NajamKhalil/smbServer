@@ -40,6 +40,46 @@ const { chromium } = require('playwright');
     await page.locator('.photos').click();
     await page.locator('#library-scan').getByText('Complete · 4 items').waitFor();
     assert.match(await page.locator('#library-scan').textContent(), /4 of 4 folders.*4 unsaved/);
+    // A clean browser profile has no local storage from the first device.
+    const device = await browser.newPage();
+    device.setDefaultTimeout(6000);
+    let children = 0;
+    let inProgress = true;
+    const scan = {done:4,total:4,saved:4,files:4,videos:2,limited:0};
+    await device.route('**/*summary=1', route => {
+      if (new URL(route.request().url()).pathname !== '/') children++;
+      const audio = route.request().headers()['x-library-type'] === 'audio';
+      const progress = inProgress ? {...scan,done:2,saved:2,files:2,videos:1} :
+        audio ? {...scan,files:3,videos:0} : scan;
+      return route.fulfill({json:{user:'test',entries:[{...folder('/A/'),scanning:inProgress,scan:progress}]}});
+    });
+    await device.goto('http://127.0.0.1:18765/');
+    await device.getByText('Scanning · 1 video').waitFor();
+    assert.equal(await device.locator('.tube progress').evaluate(p => p.position),0.5);
+    inProgress = false;
+    for (let i = 0; i < 2; i++) {
+      if (i) await device.reload();
+      await device.getByText('Complete · 2 videos').waitFor();
+      await device.getByText('Complete · 3 tracks').waitFor();
+      assert.match(await device.locator('.photos .scan-progress').textContent(), /4 of 4 folders.*4 reused/);
+      assert.equal(children,0);
+    }
+    let resume;
+    const gate = new Promise(resolve => { resume = resolve; });
+    await device.route('**/?list=1', async route => {
+      if (new URL(route.request().url()).pathname === '/') {
+        return route.fulfill({json:{user:'test',entries:[{...folder('/Project%20files/'),scan}]}});
+      }
+      await gate;
+      return route.continue();
+    });
+    await device.route('**/*media=thumbnail', route => route.fulfill({status:415}));
+    await device.goto('http://127.0.0.1:18765/MyTube');
+    await device.getByText('Loading indexed media…').waitFor();
+    assert.equal(await device.locator('#library-scan progress').evaluate(p => p.position),1);
+    resume();
+    await device.waitForFunction(() => document.querySelector('.video-card video')?.readyState >= 1);
+    assert.equal(await device.locator('.video-card video').count(),1);
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 })();

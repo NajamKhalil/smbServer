@@ -1020,7 +1020,7 @@ function startMediaLibrary() {
   const timeline = $('timeline'), status = $('photo-status');
   const dateLabel = new Intl.DateTimeFormat(undefined, {dateStyle:'full'});
   const library = [];
-  let scan, scanning, skipped, truncated;
+  let scan, scanning, skipped, truncated, loadingIndex;
   const sort = $('tube-sort'), heading = document.querySelector('.photo-tools h1');
   const music = musicApp ? setupMusic(renderLibrary, folder, timeline) : null;
   if (musicApp) {
@@ -1153,7 +1153,12 @@ function startMediaLibrary() {
     if (!task) return;
     task.abort();
     if (task.url) URL.revokeObjectURL(task.url);
-    frame.querySelector('img,video')?.remove();
+    const media = frame.querySelector('img,video');
+    if (media?.tagName === 'VIDEO') {
+      media.removeAttribute('src');
+      media.load();
+    }
+    media?.remove();
     loaded.delete(frame);
   }
   function duration(frame, value) {
@@ -1171,24 +1176,21 @@ function startMediaLibrary() {
     media.alt = '';
     if (frame.dataset.video) {
       try {
-        let response;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          response = await fetch(url + '?media=thumbnail', {signal, cache:'no-store'});
-          if (response.status !== 503) break;
-          await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
-        }
+        const response = await fetch(url + '?media=thumbnail', {signal, cache:'no-store'});
         if (signal.aborted) return;
         if (response.ok && response.headers.get('Content-Type')?.startsWith('image/')) {
           const image = await response.blob();
           if (signal.aborted) return;
           duration(frame, Number(response.headers.get('X-Duration')));
           media.src = task.url = URL.createObjectURL(image);
-        } else if (response.status === 415 && NATIVE_VIDEO.has(extensionOf(url))) {
+        } else if (response.status === 415) {
+          const converted = response.headers.get('X-Thumbnail-Source') === 'converted';
+          if (!converted && !NATIVE_VIDEO.has(extensionOf(url))) return;
           media = document.createElement('video');
           media.muted = media.playsInline = true;
           media.preload = 'metadata';
           media.onloadedmetadata = () => duration(frame, media.duration);
-          media.src = url + '?media=1#t=0.1';
+          media.src = url + (converted ? '?media=converted' : '?media=1') + '#t=0.1';
         } else return;
       } catch { return; }
     } else media.src = url + '?preview=1';
@@ -1258,7 +1260,7 @@ function startMediaLibrary() {
     const count = visibleEntries.length;
     const empty = musicApp ? music.empty(library) : playing ? 'No more videos in this queue.' : savedOnly ? 'No saved videos match. Turn off Watch later to browse all videos.' : library.length ? 'No matches. Try another folder or search.' :
       tubeApp ? 'No videos found.' : 'No photos or videos found.';
-    status.textContent = (scanning ? 'Scanning shared folders… ' : '') +
+    status.textContent = (scanning ? (loadingIndex ? 'Loading indexed media… ' : 'Scanning shared folders… ') : '') +
       (count ? count + (musicApp ? (count === 1 ? ' song' : ' songs') : tubeApp ? (count === 1 ? ' video' : ' videos') :
         (count === 1 ? ' item' : ' items') + ' · Newest modified first') : scanning ? '' : empty) +
       (skipped ? ' Some folders could not be read.' : '') +
@@ -1328,7 +1330,14 @@ function startMediaLibrary() {
     $('avatar').title = root.user;
     $('avatar').textContent = root.user.split('\\').pop()[0].toUpperCase();
     scanning = true;
-    status.textContent = 'Checking shared folders…';
+    const baseline = force ? null : ScanProgress.indexed(root.entries);
+    loadingIndex = baseline?.done && baseline.done === baseline.total;
+    status.textContent = loadingIndex ? 'Loading indexed media…' : 'Checking shared folders…';
+    function report(s) {
+      if (s.done < s.total && baseline?.done && s.done <= baseline.done) {
+        meter.update(baseline, tubeApp ? baseline.videos : baseline.files, unit);
+      } else meter.update(s, items.length, unit);
+    }
     function accept(listing, parent) {
       next.set(parent.url, listing);
       for (const item of listing.entries) {
@@ -1350,7 +1359,7 @@ function startMediaLibrary() {
     }
     const firstResults = setTimeout(showFirstResults, 500);
     const {queue, stats} = await ScanProgress.walk(root, signal,
-      url => list(url, snapshots.get(url)), accept, s => meter.update(s, items.length, unit),
+      url => list(url, snapshots.get(url)), accept, report,
       () => { if (performance.now() - started >= 500) showFirstResults(); });
     clearTimeout(firstResults);
     if (signal.aborted) return;

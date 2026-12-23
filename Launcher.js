@@ -45,6 +45,18 @@ const ScanProgress = (() => {
     };
   }
 
+  // Counts come from the signed-in user's server index, across devices.
+  // A partial share still needs traversal, so never add its counts twice.
+  function indexed(entries) {
+    const totals = {done:0, total:0, saved:0, limited:0, files:0, videos:0, failed:0};
+    for (const {scan} of entries) {
+      if (!scan) { totals.total++; continue; }
+      for (const key of ['done','total','saved','limited','files','videos']) totals[key] += scan[key];
+    }
+    totals.reused = totals.done;
+    return totals;
+  }
+
   // Only the folders discovered so far are known. Cached descendants can
   // arrive with a parent and count as work without another HTTP request.
   async function walk(root, signal, get, accept, progress, afterBatch, concurrency = 3) {
@@ -97,7 +109,7 @@ const ScanProgress = (() => {
     function monitor(audio) {
       const headers = {'X-Library':'read'};
       if (audio) headers['X-Library-Type'] = 'audio';
-      let revision, expires = 0, active;
+      let revision, expires = 0, active, poll;
       async function check() {
         if (document.hidden || active) return;
         const controller = active = new AbortController();
@@ -112,17 +124,33 @@ const ScanProgress = (() => {
           if (signal.aborted) return;
           if (!audio) cards.drive.drive(root);
           const stamp = JSON.stringify([root.user, root.entries.map(e => [e.url,e.revision])]);
-          if (revision === stamp && Date.now() < expires) return;
-          let files = 0, videos = 0;
-          const {stats} = await walk(root, signal, get, listing => {
-            files += listing.files;
-            videos += listing.videos;
-          }, s => {
-            if (audio) cards.music.update(s, files, 'track');
+          function paint(s) {
+            if (audio) cards.music.update(s, s.files, 'track');
             else {
-              cards.photos.update(s, files, 'item');
-              cards.tube.update(s, videos, 'video');
+              cards.photos.update(s, s.files, 'item');
+              cards.tube.update(s, s.videos, 'video');
             }
+          }
+          const baseline = indexed(root.entries);
+          if (root.entries.some(e => e.scanning)) {
+            revision = null;
+            paint(baseline);
+            clearTimeout(poll);
+            poll = setTimeout(check, 2000);
+            return;
+          }
+          if (revision === stamp && Date.now() < expires) return;
+          paint(baseline);
+          const ready = e => e.scan && !e.scan.recheck && e.scan.done === e.scan.total;
+          const entries = root.entries.filter(e => !ready(e));
+          const cached = indexed(root.entries.filter(ready));
+          const {stats} = await walk({entries}, signal, get, listing => {
+            cached.files += listing.files;
+            cached.videos += listing.videos;
+          }, s => {
+            const combined = {...cached};
+            for (const key of Object.keys(s)) combined[key] += s[key];
+            if (s.done === s.total || combined.done >= baseline.done) paint(combined);
           }, null, 1);
           if (signal.aborted) return;
           revision = stamp;
@@ -135,15 +163,15 @@ const ScanProgress = (() => {
           if (active === controller) active = null;
         }
       }
-      window.addEventListener('pagehide', () => { active?.abort(); active = null; });
+      window.addEventListener('pagehide', () => { clearTimeout(poll); active?.abort(); active = null; });
       window.addEventListener('pageshow', e => { if (e.persisted) check(); });
       document.addEventListener('visibilitychange', check);
-      setTimeout(check, 350);
+      check();
       setInterval(check, 15000);
     }
     monitor(false);
     monitor(true);
   }
   if (document.body.classList.contains('launcher')) launch();
-  return {meter, walk};
+  return {meter, walk, indexed};
 })();

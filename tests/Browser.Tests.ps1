@@ -172,7 +172,15 @@ try {
     Assert (($listing.Body | ConvertFrom-Json).name -eq $grant.Name) 'Share title missing.'
     Assert ('hello & world.txt' -in ($listing.Body | ConvertFrom-Json).entries.name) 'Filename missing.'
     Assert (-not $listing.Body.Contains('junction')) 'Junction was listed.'
+    # Only request the root summary. No client should have to walk subfolders.
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        $progress = ((Request '/?list=1&summary=1' -Library 'read').Body | ConvertFrom-Json).entries[0]
+        if (-not $progress.scanning -and $progress.scan.done -ge 2) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    Assert ($progress.scan.done -ge 2 -and -not $progress.scanning) 'Account background scan did not finish.'
     $initial = (Request ($shareUrl + '?list=1') -Library 'read').Body | ConvertFrom-Json
+    Assert $initial.reused 'Opening the app repeated the background scan.'
     Assert ('hello & world.txt' -notin $initial.entries.name) 'Unrelated documents entered the media index.'
     Assert ((Request ($shareUrl + '?list=1') -Library $initial.version).Status -eq 204) 'Unchanged folder was not reused.'
     Set-Content -LiteralPath (Join-Path $shared 'new-photo.jpg') -Value 'fixture'
@@ -263,7 +271,7 @@ try {
         Assert ((MediaRequest ($shareUrl + 'hidden.mkv?media=thumbnail')).Status -eq 403) 'Thumbnail bypassed NTFS permissions.'
         $workerStart = Get-Date
         $thumb = MediaRequest ($shareUrl + 'legacy.avi?media=thumbnail')
-        Assert ($thumb.Status -eq 200 -and $thumb.Body[0] -eq 255 -and $thumb.Body[1] -eq 216) 'Missing JPEG thumbnail.'
+        Assert ($thumb.Status -eq 415) 'An uncached thumbnail should fall back to the browser without starting FFmpeg.'
         foreach ($case in @(@('remux.mkv', 'video/mp4'), @('legacy.avi', 'video/webm'), @('voice.wma', 'audio/ogg'))) {
             $name = $case[0]
             $expectedType = $case[1]

@@ -85,10 +85,18 @@ try {
     for ($i=0; $i -lt 50 -and $index.Revision -eq $before; $i++) { Start-Sleep -Milliseconds 100 }
     Assert ($index.Revision -gt $before -and $null -eq (Read-TestFolder $paths[3])) 'In-place offline edit missed.'
     Assert ((Read-TestFolder $paths[0]).Version -eq $restored.Version) 'Unrelated folder invalidated.'
+    $index.Put($share, $index.Revision, $indexType::Stamp($share), $parent)
+    $partial = $index.Summary($share)
+    Assert ($partial.done -eq 2 -and $partial.total -eq 3 -and $partial.files -eq 1) 'Partial scan counts were lost.'
+    $child = $serializer.Deserialize('{"Entries":[{"name":"new.avi","directory":false}]}', $snapshotType)
+    $index.Put($paths[1], $index.Revision, $indexType::Stamp($paths[1]), $child)
+    $complete = $index.Summary($share)
+    Assert ($complete.done -eq 3 -and $complete.saved -eq 3 -and $complete.total -eq 3 -and $complete.videos -eq 1) 'Another device cannot reuse the completed scan.'
     $before = $index.Revision
     Set-Content -LiteralPath (Join-Path $paths[0] $name) -Value 'live edit'
     for ($i=0; $i -lt 50 -and $index.Revision -eq $before; $i++) { Start-Sleep -Milliseconds 100 }
     Assert ($null -eq (Read-TestFolder $paths[0])) 'Live update missed.'
+    Assert ($index.Summary($share).done -lt 3) 'Stale totals returned after a live change.'
     Close-TestLibrary
     Open-TestLibrary 'account-a|share'
     Assert ($null -eq (Read-TestFolder $paths[0])) 'Invalidated record returned from disk.'

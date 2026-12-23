@@ -275,22 +275,41 @@ AC3, DTS, APE, MKA, M4B, AU, CAF, and WV files. Only audio files and
 subfolders count toward its 5,000-entry limit per folder. The player uses
 the same local conversion fallback as MyDrive for unsupported audio.
 
-The launcher checks the accessible folders for media counts without requesting
-thumbnails or playback. MyPhotos and MyTube share one traversal and MyMusic
+SMB Share Manager starts one low-priority indexing worker when it loads
+browser-enabled shares. It runs while the desktop app is running, including
+when minimized to the tray and with every browser closed. With automatic
+startup enabled it resumes after Windows sign-in. Exiting the desktop app or
+turning off browser access stops indexing for the affected shares.
+
+The worker takes turns across shares, processing one folder at a time. It
+saves each completed listing and uses Windows change notifications to revisit
+affected folders. It checks the tree periodically for missed changes. The scan
+reads file metadata without generating thumbnails or converting media.
+
+The launcher reuses the server's scan totals for each account and share across
+page reloads and devices. A completed, current share needs only a root check.
+Opening a media app still loads its file listings with permission checks.
+After a server restart the worker validates SQLite listings and fills gaps.
+After sign-in the launcher requests account-specific counts and polls every
+two seconds while the server builds them. MyPhotos and MyTube share one traversal and MyMusic
 checks audio separately. MyDrive loads the current folder on demand. Progress
 counts folders checked against those discovered so far. **Saved** counts
 listings stored in SQLite. **Reused** counts cache hits from memory or disk
 and can overlap with saved listings. Skipped or limited folders make the scan
-partial. Leaving the page stops the scan. Completed saves survive a restart,
+partial. Leaving the page stops polling. Completed saves survive a restart,
 but folder permissions and timestamps still need checking.
 
 All three media apps share a SQLite index at
 `%ProgramData%\SMB Share Manager\media-index.sqlite`. The index stores
-folder and media metadata separately for each Windows account and share.
+private host catalogs and separate listings for each Windows account and share.
+The server uses the host catalog only to find candidate names. It checks share
+and folder permissions and reads metadata as the signed-in account before
+exposing listings or totals. An account scan holds a Windows token for that
+pass and releases it when finished. It does not store the account password.
 It uses Windows' built-in SQLite library and the protected browser configuration
 directory. Reinstalling preserves the index. Uninstalling removes it.
 
-The first visit builds the index. After a restart, the server checks access
+After a restart, the server checks access
 and directory timestamps before reusing each listing. Changed directories
 are listed again. Background checks compare file sizes and modification
 times to detect edits made while the server was offline. Visible tabs check
@@ -300,11 +319,11 @@ without notifications. **Refresh** forces a fresh scan. If SQLite is unavailable
 the server falls back to in-memory caching. Records older than 90 days are
 cleared when the database opens.
 
-FFmpeg generates video thumbnails near the visible area of either app. The
-server caches them per account for up to 30 days between cleanup runs and
-checks source access on each request. Changing the file's path, size or
-modification time selects a new thumbnail. Unsupported clips may show a
-placeholder. Photo tiles still use MyDrive image previews.
+Browsing video tiles never starts FFmpeg. The server checks source access
+before returning a previously cached thumbnail. Otherwise the browser can
+show a frame from a supported video or a ready converted copy. Unsupported
+clips may show a placeholder. Playback that requires conversion still uses
+FFmpeg. Photo tiles use MyDrive image previews.
 
 Existing direct links such as `https://192.168.1.20:8443/Projects/` still open
 the shared folder. Keep the trailing slash on share links, especially if the
@@ -408,7 +427,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.15.2.exe
+dist/SMB-Share-Manager-Setup-1.15.3.exe
 dist/SHA256SUMS.txt
 ```
 
