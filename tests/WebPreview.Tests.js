@@ -22,6 +22,30 @@
   rowFor('Project files').querySelector('.row-more').click();
   await load('/Project%20files/');
   assert($('item-menu').hidden, 'Menu stayed open during navigation.');
+  const files = Array.from(document.querySelectorAll('.file-row'));
+  const click = (index, modifiers = {}) => files[index].dispatchEvent(new MouseEvent('click', {bubbles:true, ...modifiers}));
+  const checked = () => files.flatMap((row, i) => row.classList.contains('is-selected') ? [i] : []).join(',');
+  click(1);
+  click(3, {ctrlKey:true});
+  assert(checked() === '1,3', 'Ctrl-click did not add to selection.');
+  click(1, {ctrlKey:true});
+  assert(checked() === '3', 'Ctrl-click did not toggle off.');
+  click(4);
+  click(2, {shiftKey:true});
+  assert(checked() === '2,3,4', 'Reverse range failed.');
+  click(3, {shiftKey:true});
+  assert(checked() === '3,4', 'Range anchor moved.');
+  click(0, {ctrlKey:true});
+  click(1, {ctrlKey:true, shiftKey:true});
+  assert(checked() === '0,1,3,4', 'Additive range failed.');
+  files[3].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
+  assert(menuLabels().join(',') === 'Download,Delete' && checked() === '0,1,3,4', 'Group menu lost selection.');
+  $('item-menu').lastElementChild.click();
+  assert($('dialog-title').textContent === 'Delete 4 items?', 'Group confirmation count incorrect.');
+  $('dialog-cancel').click();
+  await new Promise(resolve => $('dialog').addEventListener('close', resolve, {once:true}));
+  $('clear-selection').click();
+  assert(!checked() && !$('files').querySelector('[aria-pressed="true"]'), 'Selection was not cleared.');
   const lastButton = Array.from(document.querySelectorAll('.row-more')).pop();
   lastButton.scrollIntoView();
   lastButton.click();
@@ -43,7 +67,7 @@
   const previousFavourites = localStorage.getItem(favouritesKey);
   try {
     localStorage.removeItem(favouritesKey); loadFavourites(data.user);
-    selected = null; controls();
+    clearSelection(); controls();
     $('favourite').click();
     assert(favourites.length === 1 && favourites[0].url === data.path, 'Current folder not favourited.');
     loadFavourites(data.user);
@@ -54,7 +78,7 @@
     document.querySelector('.favourite-remove').click();
     assert(favourites.length === 0 && JSON.parse(localStorage.getItem(favouritesKey)).length === 0, 'Favourite removal did not persist.');
     await load('/');
-    selected = data.entries.find(item => item.directory); controls();
+    const selected = data.entries.find(item => item.directory); selectItem(selected);
     $('favourite').click();
     assert(favourites[0].url === selected.url, 'Selected folder not favourited.');
     document.querySelector('.favourite-open').click();
@@ -115,7 +139,8 @@
   let downloaded;
   try {
     HTMLAnchorElement.prototype.click = function () { downloaded = this.getAttribute('href'); };
-    selected = visibleEntries.find(item => item.name.endsWith('.txt'));
+    const selected = visibleEntries.find(item => item.name.endsWith('.txt'));
+    selectItem(selected);
     $('download').disabled = false; $('download').click();
     assert(downloaded === selected.url && !downloaded.includes('preview='), 'Download routed to preview.');
   } finally { HTMLAnchorElement.prototype.click = originalClick; }

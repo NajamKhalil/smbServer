@@ -40,7 +40,7 @@
       <div id="breadcrumbs" class="breadcrumbs" aria-label="Folder path"></div>
       <div class="toolbar">
         <div class="actions" id="actions">
-          <button id="clear-selection" aria-label="Clear selection" title="Clear selection" hidden><span data-icon="close"></span>1 selected</button>
+          <button id="clear-selection" aria-label="Clear selection" title="Clear selection" hidden><span data-icon="close"></span><strong id="selection-count" aria-live="polite"></strong></button>
           <button id="new-folder" disabled><span data-icon="addfolder"></span><span>New folder</span></button>
           <button id="download" title="Download" disabled><span data-icon="download"></span><span id="download-label">Download</span></button>
           <button id="rename" title="Rename" disabled><span data-icon="edit"></span><span>Rename</span></button>
@@ -53,11 +53,12 @@
       <div id="loading" class="loading" role="status">Opening your files…</div>
       <div id="files" class="files" aria-label="Files and folders"></div>
       <div id="empty" class="empty" hidden><span data-icon="folder"></span><h2 id="empty-title">This folder is empty</h2><p id="empty-message">Drop files here, or use Upload files to get started.</p></div>
-      <footer><span id="count"></span><span id="hint">Double-click a folder to open it</span></footer>
+      <footer><span id="count"></span><span id="hint">Drag to select · Ctrl-click to toggle · Shift-click for a range</span></footer>
     </section>
     <div id="drop-overlay" hidden><span data-icon="upload"></span><h2>Drop files to upload</h2><p id="drop-folder"></p></div>
   </main>
   <div id="item-menu" role="menu" aria-label="Item actions" hidden></div>
+  <div id="selection-box" aria-hidden="true" hidden></div>
   <section id="transfer" class="transfer" hidden aria-live="polite"><div><strong id="transfer-title">Uploading</strong><button id="cancel-upload" aria-label="Cancel current upload">Cancel</button></div><p id="transfer-file"></p><progress id="progress" max="100" value="0"></progress></section>
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><p id="dialog-description"></p><label id="dialog-label">Name<input id="dialog-input" autocomplete="off" maxlength="255"></label><div class="dialog-actions"><button id="dialog-cancel" type="button">Cancel</button><button id="dialog-submit" class="primary" type="submit">Save</button></div></form></dialog>

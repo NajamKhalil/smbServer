@@ -24,6 +24,18 @@ having to configure each share through Windows administration tools.
 - **Automatic startup:** app at sign-in; Windows SMB service at boot.
 - **Single-file installer:** Start menu shortcuts and a Windows uninstall entry.
 
+## Selecting items in MyDrive
+
+Drag a box across files and folders in either view, or hold Ctrl (Command on Mac)
+and click to toggle individual items. Shift-click selects a range in the current
+sort order. Ctrl+Shift-click adds a range. Ctrl+A selects all displayed items.
+Press Esc or click empty space to clear the selection.
+
+Right-click a selected item to act on the group. Downloads are separate, with
+each folder saved as a ZIP. Your browser may ask to allow multiple downloads.
+Deletion requires one confirmation for the group and stops at the first error.
+Items already deleted cannot be restored.
+
 ## Web previews
 
 Right-click a file or folder, use its three-dot button, or press Shift+F10 to
@@ -323,7 +335,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.11.0.exe
+dist/SMB-Share-Manager-Setup-1.12.0.exe
 dist/SHA256SUMS.txt
 ```
 

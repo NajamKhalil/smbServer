@@ -29,7 +29,10 @@ function icon(name) {
   path.setAttribute('d', paths[name] || paths.file); svg.append(path); return svg;
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.append(icon(el.dataset.icon)));
-let data = null, selected = null, loading = false, busy = false, requestId = 0, activeUpload = null, cancelUploads = false, toastTimer;
+let data = null, loading = false, busy = false, requestId = 0, activeUpload = null, cancelUploads = false, toastTimer;
+let selection = new Set(), anchor = null;
+const rows = new Map();
+const singleItem = () => selection.size === 1 ? selection.values().next().value : null;
 let view = 'grid';
 let visibleEntries = [], previewItems = [], previewIndex = 0, previewRequest = 0, previewAbort = null, previewUrl = null;
 let pdfTask = null, pdfDocument = null, pdfPage = 1, pdfRender = null, pdfGeneration = 0;
@@ -88,7 +91,7 @@ $('recent').addEventListener('click', () => { renderRecent(); $('recents').showM
 $('recent-close').addEventListener('click', () => $('recents').close());
 $('recent-clear').addEventListener('click', () => { saveRecent(data.user, []); renderRecent(); });
 function favouriteTarget() {
-  if (selected) return selected.directory ? selected : null;
+  if (selection.size) return singleItem()?.directory ? singleItem() : null;
   return data?.share ? {name:data.name, url:data.path} : null;
 }
 function saveFavourites() {
@@ -134,9 +137,11 @@ function notify(message) { $('toast').textContent = message; $('toast').hidden =
 function size(value) { if (value == null) return '—'; if (value < 1024) return value + ' B'; const units = ['KB','MB','GB']; let i = -1; do { value /= 1024; i++; } while (value >= 1024 && i < 2); return value.toFixed(value < 10 ? 1 : 0) + ' ' + units[i]; }
 function controls() {
   closeMenu();
-  $('clear-selection').hidden = !selected;
-  $('actions').classList.toggle('selecting', !!selected);
-  $('new-folder').hidden = !!selected || !data?.canWrite;
+  const count = selection.size;
+  $('selection-count').textContent = count + ' selected';
+  $('clear-selection').hidden = !count;
+  $('actions').classList.toggle('selecting', count > 0);
+  $('new-folder').hidden = !!count || !data?.canWrite;
   $('recent').disabled = busy || loading || !data;
   const target = favouriteTarget();
   const saved = !!target && favourites.some(item => item.url === target.url);
@@ -147,9 +152,10 @@ function controls() {
   $('favourite').title = saved ? 'Remove favourite folder' : 'Add selected or current folder to favourites';
   const writable = !!data?.canWrite && !busy && !loading;
   $('upload').disabled = $('new-folder').disabled = !writable;
-  $('rename').disabled = $('delete').disabled = !writable || !selected;
-  $('download').disabled = !selected || busy || loading;
-  $('download').title = $('download-label').textContent = selected?.directory ? 'Download as ZIP' : 'Download';
+  $('rename').disabled = !writable || count !== 1;
+  $('delete').disabled = !writable || !count;
+  $('download').disabled = !count || busy || loading;
+  $('download').title = $('download-label').textContent = singleItem()?.directory ? 'Download as ZIP' : 'Download';
   for (const id of ['rename','delete','download','favourite']) $(id).hidden = $(id).disabled;
   $('permission').hidden = !data?.share;
   $('permission').textContent = data?.canWrite ? 'Read / write share' : 'Read-only share';
@@ -165,22 +171,126 @@ function closeMenu(restore = false) {
   if (restore) menuTrigger.focus({preventScroll:true});
   menuTrigger = null;
 }
-function selectItem(item, row) {
-  selected = item;
-  const previous = $('files').querySelector('.is-selected');
-  if (previous) {
-    previous.classList.remove('is-selected');
-    previous.querySelector('.filename').setAttribute('aria-pressed', 'false');
-  }
-  if (row) {
-    row.classList.add('is-selected');
-    row.querySelector('.filename').setAttribute('aria-pressed', 'true');
-  }
+function markRow(item, active) {
+  const row = rows.get(item);
+  row.classList.toggle('is-selected', active);
+  row.querySelector('.filename').setAttribute('aria-pressed', active);
+}
+function setSelection(next, start) {
+  anchor = start;
+  if (selection.size === next.size && [...next].every(item => selection.has(item))) return;
+  for (const item of selection) if (!next.has(item)) markRow(item, false);
+  for (const item of next) if (!selection.has(item)) markRow(item, true);
+  selection = next;
   controls();
 }
-function showMenu(item, row, trigger, pointer) {
+function clearSelection() { setSelection(new Set(), null); }
+function selectItem(item, event = {}) {
+  const additive = event.ctrlKey || event.metaKey;
+  const next = additive ? new Set(selection) : new Set();
+  if (event.shiftKey && anchor) {
+    const from = visibleEntries.indexOf(anchor), to = visibleEntries.indexOf(item);
+    for (let i = Math.min(from, to); i <= Math.max(from, to); i++) next.add(visibleEntries[i]);
+    setSelection(next, anchor);
+  } else {
+    if (next.has(item)) next.delete(item);
+    else next.add(item);
+    setSelection(next, item);
+  }
+}
+const workspace = document.querySelector('.workspace');
+const box = $('selection-box');
+let marquee = null, dragFrame = 0, suppressClick = false;
+function finishMarquee() {
+  if (!marquee) return;
+  const id = marquee.id;
+  marquee = null;
+  cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
+  box.hidden = true;
+  workspace.classList.remove('selecting-items');
+  if (workspace.hasPointerCapture(id)) workspace.releasePointerCapture(id);
+}
+function cancelMarquee() {
+  if (!marquee) return;
+  setSelection(marquee.original, marquee.anchor);
+  finishMarquee();
+}
+function drawMarquee() {
+  dragFrame = 0;
+  const drag = marquee;
+  const origin = $('files').getBoundingClientRect();
+  const x = drag.x + origin.left, y = drag.y + origin.top;
+  const left = Math.min(x, drag.clientX), top = Math.min(y, drag.clientY);
+  const right = Math.max(x, drag.clientX), bottom = Math.max(y, drag.clientY);
+  Object.assign(box.style, {left:left+'px', top:top+'px', width:(right-left)+'px', height:(bottom-top)+'px'});
+  const next = drag.additive ? new Set(drag.original) : new Set();
+  let first = null;
+  for (const rect of drag.bounds) {
+    if (rect.right < left - origin.left || rect.left > right - origin.left ||
+        rect.bottom < top - origin.top || rect.top > bottom - origin.top) continue;
+    if (!first) first = rect.item;
+    if (drag.toggle && next.has(rect.item)) next.delete(rect.item);
+    else next.add(rect.item);
+  }
+  setSelection(next, first || (drag.additive ? drag.anchor : null));
+  const dy = drag.clientY < 32 ? -16 : drag.clientY > innerHeight - 32 ? 16 : 0;
+  if (dy && (dy < 0 ? scrollY > 0 : scrollY + innerHeight < document.documentElement.scrollHeight)) {
+    window.scrollBy(0, dy);
+    dragFrame = requestAnimationFrame(drawMarquee);
+  }
+}
+workspace.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse' || e.button !== 0 || busy || loading || !rows.size ||
+      e.target.closest('.row-more,.heading,.toolbar,.breadcrumbs,.notice,.loading')) return;
+  const origin = $('files').getBoundingClientRect();
+  marquee = {id:e.pointerId, x:e.clientX-origin.left, y:e.clientY-origin.top,
+    original:selection, anchor, toggle:e.ctrlKey || e.metaKey, additive:e.ctrlKey || e.metaKey || e.shiftKey};
+});
+window.addEventListener('pointermove', e => {
+  const drag = marquee;
+  if (!drag || drag.id !== e.pointerId) return;
+  if (!(e.buttons & 1)) return cancelMarquee();
+  if (!drag.bounds) {
+    const origin = $('files').getBoundingClientRect();
+    if (Math.hypot(e.clientX-origin.left-drag.x, e.clientY-origin.top-drag.y) < 5) return;
+    workspace.setPointerCapture(e.pointerId);
+    suppressClick = true;
+    workspace.classList.add('selecting-items');
+    box.hidden = false;
+    // Cache layout once relative to the file area so scrolling doesn't require a read per row.
+    drag.bounds = [];
+    for (const [item, row] of rows) {
+      const r = row.getBoundingClientRect();
+      drag.bounds.push({item, left:r.left-origin.left, right:r.right-origin.left,
+        top:r.top-origin.top, bottom:r.bottom-origin.top});
+    }
+  }
+  drag.clientX = e.clientX;
+  drag.clientY = e.clientY;
+  if (!dragFrame) dragFrame = requestAnimationFrame(drawMarquee);
+});
+window.addEventListener('pointerup', e => {
+  if (!marquee || marquee.id !== e.pointerId) return;
+  if (marquee.bounds) {
+    cancelAnimationFrame(dragFrame);
+    marquee.clientX = e.clientX;
+    marquee.clientY = e.clientY;
+    drawMarquee();
+  }
+  finishMarquee();
+});
+window.addEventListener('pointercancel', cancelMarquee);
+window.addEventListener('blur', cancelMarquee);
+window.addEventListener('resize', cancelMarquee);
+// Ignore the native click generated on mouse-up after a drag.
+document.addEventListener('pointerdown', () => { suppressClick = false; }, true);
+workspace.addEventListener('click', e => {
+  if (suppressClick && e.detail) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+function showMenu(item, trigger, pointer) {
   if (busy || loading) return;
-  selectItem(item, row);
+  if (!selection.has(item)) selectItem(item);
   menuTrigger = trigger;
   trigger.setAttribute('aria-expanded', 'true');
   menu.replaceChildren();
@@ -193,7 +303,7 @@ function showMenu(item, row, trigger, pointer) {
     button.addEventListener('click', () => { closeMenu(true); run(); });
     menu.append(button);
   }
-  if (item.directory || previewKind(item)) {
+  if (selection.size === 1 && (item.directory || previewKind(item))) {
     action(item.directory ? 'Open' : 'Preview', 'open', () => openItem(item), 'Enter');
   }
   if (!$('download').disabled) action($('download').title, 'download', () => $('download').click());
@@ -234,14 +344,24 @@ document.addEventListener('focusin', e => {
 window.addEventListener('resize', () => closeMenu());
 // A scroll that brought the button into view can dispatch after the click.
 window.addEventListener('scroll', () => { if (window.scrollY !== menuScrollY) closeMenu(); });
-$('clear-selection').addEventListener('click', () => selectItem(null));
+$('clear-selection').addEventListener('click', clearSelection);
 $('drop-zone').addEventListener('click', e => {
-  if (selected && !e.target.closest('.file-row,button,select,.toolbar')) selectItem(null);
+  if (!e.target.closest('.file-row,button,select,.toolbar')) clearSelection();
 });
 document.addEventListener('keydown', e => {
-  if (!selected || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
-      e.target.closest('input,select,dialog')) return;
-  if (e.key === 'Escape') selectItem(null);
+  if (e.defaultPrevented || e.altKey || e.target.closest('input,textarea,select,dialog') || document.querySelector('dialog[open]')) return;
+  if (e.ctrlKey || e.metaKey) {
+    if (e.key.toLowerCase() === 'a' && visibleEntries.length && !busy && !loading && !marquee) {
+      e.preventDefault();
+      setSelection(new Set(visibleEntries), visibleEntries[0]);
+    }
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (marquee) cancelMarquee();
+    else clearSelection();
+  }
+  if (!selection.size || marquee) return;
   if (e.key === 'F2' || e.key === 'Delete') {
     e.preventDefault();
     closeMenu(true);
@@ -250,6 +370,8 @@ document.addEventListener('keydown', e => {
 });
 function render() {
   if (!data) return;
+  cancelMarquee();
+  rows.clear();
   const query = $('search').value.toLocaleLowerCase();
   const entries = data.entries.filter(item => item.name.toLocaleLowerCase().includes(query));
   const order = $('sort').value;
@@ -266,9 +388,10 @@ function render() {
   container.append(header);
   for (const item of entries) {
     const row = text('div', '', 'file-row');
-    row.classList.toggle('is-selected', selected?.url === item.url);
+    rows.set(item, row);
+    row.classList.toggle('is-selected', selection.has(item));
     const filename = text('button', '', 'filename');
-    filename.setAttribute('aria-pressed', selected?.url === item.url);
+    filename.setAttribute('aria-pressed', selection.has(item));
     const category = item.directory ? 'folder' : /\.(png|jpg|jpeg|gif|webp|svg|heic)$/i.test(item.name) ? 'image' : ['video','audio'].includes(previewKind(item)) ? previewKind(item) : /\.(txt|pdf|docx?|xlsx?|csv|md)$/i.test(item.name) ? 'document' : '';
     const fileIcon = text('span', '', 'file-icon ' + category); fileIcon.append(icon(item.directory ? 'folder' : 'file'));
     const name = text('span', item.name, 'name'); name.title = item.name;
@@ -283,19 +406,19 @@ function render() {
     more.addEventListener('click', e => {
       e.stopPropagation();
       if (menuTrigger === more) closeMenu(true);
-      else showMenu(item, row, more);
+      else showMenu(item, more);
     });
     row.append(filename, text('span', date, 'modified'), text('span', item.directory ? 'Folder' : size(item.size), 'size'), more);
-    row.addEventListener('click', () => selectItem(item, row));
-    row.addEventListener('dblclick', e => { if (!more.contains(e.target)) openItem(item); });
+    row.addEventListener('click', e => selectItem(item, e));
+    row.addEventListener('dblclick', e => { if (!more.contains(e.target) && !e.ctrlKey && !e.metaKey && !e.shiftKey) openItem(item); });
     row.addEventListener('contextmenu', e => {
       e.preventDefault();
-      showMenu(item, row, more, e);
+      showMenu(item, more, e);
     });
     row.addEventListener('keydown', e => {
       if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
         e.preventDefault();
-        showMenu(item, row, more);
+        showMenu(item, more);
       } else if (e.target === filename && e.key === 'Enter') {
         e.preventDefault();
         openItem(item);
@@ -325,7 +448,11 @@ async function load(path, reopen = null) {
   if ($('recents').open) $('recents').close();
   $('recent-list').replaceChildren();
   if ($('preview').open) $('preview').close();
-  const id = ++requestId; loading = true; selected = null; data = null; controls();
+  cancelMarquee();
+  clearSelection();
+  rows.clear();
+  visibleEntries = [];
+  const id = ++requestId; loading = true; data = null; controls();
   favourites = []; favouritesUser = null; $('favourites-list').replaceChildren();
   $('loading').hidden = false; $('files').replaceChildren(); $('empty').hidden = true; $('notice').hidden = true;
   try {
@@ -540,15 +667,26 @@ function ask(title, description, initial, confirmText = 'Save', danger = false) 
 }
 $('dialog-form').addEventListener('submit', e => { e.preventDefault(); $('dialog').close('ok'); });
 $('dialog-cancel').addEventListener('click', () => $('dialog').close('cancel'));
-async function mutate(action, name, to) {
-  const path = data.path; busy = true; controls();
+async function mutate(action, names, to) {
+  const folder = data;
+  const targets = Array.isArray(names) ? names : [names];
+  let completed = 0;
+  busy = true; controls();
   try {
-    const query = new URLSearchParams({action, name}); if (to != null) query.set('to',to);
-    const response = await fetch(path + '?' + query, {method:'POST', credentials:'same-origin', headers:{'X-SMB-CSRF':data.csrf}});
-    const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Operation failed.');
-    notify(action === 'delete' ? 'Item deleted.' : action === 'rename' ? 'Item renamed.' : 'Folder created.');
-    await load(path);
-  } catch (error) { notify(error.message); } finally { busy = false; controls(); }
+    for (const name of targets) {
+      if (folder !== data) throw new Error('Folder changed.');
+      const query = new URLSearchParams({action, name}); if (to != null) query.set('to',to);
+      const response = await fetch(folder.path + '?' + query, {method:'POST', credentials:'same-origin', headers:{'X-SMB-CSRF':folder.csrf}});
+      const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Operation failed.');
+      completed++;
+    }
+    notify(completed > 1 ? completed + ' items deleted.' : action === 'delete' ? 'Item deleted.' : action === 'rename' ? 'Item renamed.' : 'Folder created.');
+  } catch (error) {
+    notify(targets.length > 1 ? 'Deleted ' + completed + ' of ' + targets.length + '. Stopped at ' + targets[completed] + ': ' + error.message : error.message);
+  } finally {
+    if (completed && folder === data) await load(folder.path);
+    busy = false; controls();
+  }
 }
 async function upload(files) {
   if (!data?.canWrite || busy || loading) { notify('Open a writable shared folder first.'); return; }
@@ -587,20 +725,26 @@ $('upload').addEventListener('click', () => $('file-input').click());
 $('file-input').addEventListener('change', () => upload($('file-input').files));
 $('cancel-upload').addEventListener('click', () => { cancelUploads = true; activeUpload?.abort(); });
 $('new-folder').addEventListener('click', async () => { const name = await ask('New folder','Create a folder in ' + data.name + '.', 'Untitled folder', 'Create'); if (name !== null) mutate('mkdir', name); });
-$('rename').addEventListener('click', async () => { if (!selected) return; const item = selected; const name = await ask('Rename item','Choose a new name. Existing items will not be overwritten.',item.name,'Rename'); if (name !== null && name !== item.name) mutate('rename',item.name,name); });
+$('rename').addEventListener('click', async () => { const item = singleItem(); if (!item) return; const name = await ask('Rename item','Choose a new name. Existing items will not be overwritten.',item.name,'Rename'); if (singleItem() === item && name !== null && name !== item.name) mutate('rename',item.name,name); });
 $('delete').addEventListener('click', async () => {
-  if (!selected) return; const item = selected;
-  const yes = await ask('Delete ' + item.name + '?','This permanently deletes the item from the PC. There is no web recycle bin. Folders must be empty.',null,'Delete',true);
-  if (yes) mutate('delete',item.name);
+  if (!selection.size || !data?.canWrite) return;
+  const folder = data, names = [...selection].map(item => item.name);
+  const title = names.length === 1 ? names[0] : names.length + ' items';
+  const summary = names.length === 1 ? '' : names.slice(0, 4).join(', ') + (names.length > 4 ? ' and ' + (names.length - 4) + ' more' : '') + '. ';
+  const yes = await ask('Delete ' + title + '?', summary + 'Deletion is permanent. There is no web recycle bin. Folders must be empty.',null,'Delete',true);
+  if (yes && folder === data) mutate('delete',names);
 });
-$('download').addEventListener('click', () => { if (selected) downloadItem(selected); });
+$('download').addEventListener('click', () => {
+  if (selection.size > 1) notify('Allow multiple downloads in your browser to save all selected items.');
+  for (const item of selection) downloadItem(item);
+});
 $('home').addEventListener('click', () => navigate(driveHome));
 document.querySelector('.brand').addEventListener('click', e => { e.preventDefault(); navigate(driveHome); });
 document.querySelector('.all-apps').addEventListener('click', e => {
   if (busy) { e.preventDefault(); notify('Wait for the current operation to finish.'); }
 });
 $('refresh').addEventListener('click', () => { if (!busy) load(location.pathname); });
-$('search').addEventListener('input', () => { selected = null; render(); });
+$('search').addEventListener('input', () => { cancelMarquee(); clearSelection(); render(); });
 $('sort').addEventListener('change', render);
 for (const mode of ['list','grid']) $(mode + '-view').addEventListener('click', () => { view = mode; try { localStorage.setItem('lan-drive-view',mode); } catch (_) {} render(); });
 window.addEventListener('popstate', () => load(location.pathname));
