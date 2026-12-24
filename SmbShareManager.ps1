@@ -34,8 +34,11 @@ function Get-AccountSid([string]$Account) {
 
 if ($Check) {
     foreach ($command in @('Get-SmbShare', 'New-SmbShare', 'Remove-SmbShare',
-        'Get-SmbShareAccess', 'Get-NetConnectionProfile', 'New-NetFirewallRule',
-        'Get-NetFirewallRule', 'Set-NetFirewallRule', 'Remove-NetFirewallRule')) {
+        'Get-SmbShareAccess', 'Get-NetConnectionProfile', 'Set-NetConnectionProfile',
+        'Get-NetAdapter', 'Get-NetIPAddress', 'New-NetFirewallRule',
+        'Get-NetFirewallRule', 'Set-NetFirewallRule', 'Remove-NetFirewallRule',
+        'Get-NetFirewallPortFilter', 'Get-NetFirewallAddressFilter',
+        'Get-NetFirewallApplicationFilter', 'Get-Service', 'Start-Service')) {
         $null = Get-Command $command -ErrorAction Stop
     }
     foreach ($command in @('New-LocalUser', 'Get-LocalUser', 'Add-LocalGroupMember', 'Grant-SmbShareAccess')) {
@@ -150,7 +153,7 @@ function Refresh-Shares {
     $addressLabel.Text = "PC: $env:COMPUTERNAME    IPv4: $($ips -join ', ')"
     $rule = Get-NetFirewallRule -Name $script:FirewallName -ErrorAction SilentlyContinue
     $ready = $rule -and $rule.Enabled -eq 'True' -and @($profiles | Where-Object NetworkCategory -eq 'Private').Count -gt 0
-    $networkLabel.Text = if ($ready) { 'LAN sharing is enabled on your private network' } else { 'LAN setup needed - connect to a private network, then enable LAN access' }
+    $networkLabel.Text = if ($ready) { 'LAN sharing is enabled on your private network' } else { 'LAN setup needed - configure your trusted Wi-Fi or Ethernet network' }
     $networkLabel.ForeColor = if ($ready) { [Drawing.Color]::DarkGreen } else { [Drawing.Color]::DarkGoldenrod }
     $enableLan.Visible = -not $ready
     $emptyLabel.Visible = $list.Items.Count -eq 0
@@ -170,20 +173,14 @@ function Enable-LanSharing {
     }
     $service = Get-Service LanmanServer
     if ($service.Status -ne 'Running') { Start-Service LanmanServer }
-    $rule = Get-NetFirewallRule -Name $script:FirewallName -ErrorAction SilentlyContinue
-    if ($rule) {
-        # Recreate only this application's rule so its scope stays predictable.
-        Remove-NetFirewallRule -Name $script:FirewallName
-    }
-    New-NetFirewallRule -Name $script:FirewallName -DisplayName 'SMB Share Manager - Private LAN' `
-        -Direction Inbound -Action Allow -Enabled True -Profile Private `
-        -Protocol TCP -LocalPort 445 -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block | Out-Null
+    Set-SmbLanFirewallRule
     Refresh-Shares
     $status.Text = 'LAN access enabled. Choose Share folder to get started.'
 }
 
 . (Join-Path $PSScriptRoot 'BrowserAccess.ps1')
 . (Join-Path $PSScriptRoot 'SharingAccount.ps1')
+. (Join-Path $PSScriptRoot 'NetworkSetup.ps1')
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SMB Share Manager'
@@ -209,6 +206,7 @@ $subtitle = Add-Label $header 'Share folders with devices on your local network.
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(202, 219, 237)
 
 $settingsMenu = New-Object Windows.Forms.ContextMenuStrip
+$null = $settingsMenu.Items.Add('Configure Network Automatically...', $null, { Invoke-UiAction { Show-NetworkSetup } })
 $null = $settingsMenu.Items.Add('Windows network settings', $null, { Invoke-UiAction { Start-Process 'ms-settings:network-status' } })
 $null = $settingsMenu.Items.Add('Browser settings and certificate', $null, { Invoke-UiAction { Show-BrowserAccess; Refresh-Shares } })
 $null = $settingsMenu.Items.Add('Disable app LAN firewall rule', $null, { Invoke-UiAction {
@@ -219,7 +217,7 @@ $settingsButton = Add-Button $header 'Settings' 766 27 130 { $settingsMenu.Show(
 $settingsButton.Anchor = 'Top, Right'
 $networkLabel = Add-Label $form '' 24 104 670 26
 $addressLabel = Add-Label $form '' 24 134 670
-$enableLan = Add-Button $form 'Enable LAN access' 716 109 180 { Invoke-UiAction { Enable-LanSharing } }
+$enableLan = Add-Button $form 'Configure network' 716 109 180 { Invoke-UiAction { Show-NetworkSetup } }
 $enableLan.Anchor = 'Top, Right'
 
 function Show-ShareFolder {
@@ -448,7 +446,7 @@ $moreButton = Add-Button $form 'More...' 494 554 100 { $moreMenu.Show($moreButto
 $buttons = @($openFolder, $copyButton, $manageButton, $moreButton)
 $helpButton = Add-Button $form 'How to connect' 716 554 180 {
     [System.Windows.Forms.MessageBox]::Show($form,
-        "1. Connect both devices to the same trusted LAN.`r`n2. Set this PC's network to Private and click Enable LAN access.`r`n3. Create a share and copy its network path.`r`n4. On Windows, paste the path in File Explorer.`r`n   On macOS: Finder > Go > Connect to Server > smb://$env:COMPUTERNAME/ShareName`r`n   On phones: use a file manager with SMB 3 support.`r`n5. Enter the allowed Windows account and its password (not a PIN).`r`n`r`nIf the PC name does not resolve, replace it with the IPv4 address shown above. This PC must be awake. Windows may limit simultaneous connections.",
+        "1. Connect both devices to the same trusted LAN.`r`n2. Click Configure network and choose your trusted Wi-Fi or Ethernet network.`r`n3. Create a share and copy its network path.`r`n4. On Windows, paste the path in File Explorer.`r`n   On macOS: Finder > Go > Connect to Server > smb://$env:COMPUTERNAME/ShareName`r`n   On phones: use a file manager with SMB 3 support.`r`n5. Enter the allowed Windows account and its password (not a PIN).`r`n`r`nIf the PC name does not resolve, replace it with the IPv4 address shown above. This PC must be awake. Windows may limit simultaneous connections.",
         'Connect from another device') | Out-Null
 }
 foreach ($button in $buttons) { $button.Anchor = 'Bottom, Left' }

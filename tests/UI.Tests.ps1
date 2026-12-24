@@ -17,10 +17,13 @@ if (-not $tray.Visible -or $tray.Icon -ne $trayIcon -or $trayIcon.Handle -eq [In
 if ($form.Icon -ne $windowIcon -or $windowIcon.Handle -eq [IntPtr]::Zero) { throw 'Window icon is not loaded.' }
 function Get-SmbShare { [pscustomobject]@{ Name = 'Test share'; Path = $root; Special = $false } }
 function Get-SmbShareAccess { [pscustomobject]@{ AccountName = 'DEMO\reader'; AccessControlType = 'Allow'; AccessRight = 'Read' } }
-function Get-NetConnectionProfile { [pscustomobject]@{ Name = 'Test network'; NetworkCategory = 'Private' } }
-function Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.0.2.1' } }
+function Get-NetConnectionProfile { [pscustomobject]@{ Name = 'Test network'; InterfaceAlias = 'Ethernet'; InterfaceIndex = 1; NetworkCategory = 'Private' } }
+function Get-NetAdapter { [pscustomobject]@{ Name = 'Ethernet'; InterfaceIndex = 1; PhysicalMediaType = '802.3'; MediaType = '802.3'; InterfaceDescription = 'Test adapter' } }
+function Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.0.2.1'; InterfaceIndex = 1 } }
 function Get-NetFirewallRule { [pscustomobject]@{ Enabled = 'True' } }
 function Sync-BrowserShares {}
+$script:NetworkBackup = Join-Path $env:TEMP ('smb-network-ui-' + [guid]::NewGuid() + '.json')
+if ($settingsMenu.Items[0].Text -ne 'Configure Network Automatically...' -or $enableLan.Text -ne 'Configure network') { throw 'Network configuration entry points missing.' }
 if ($list.Columns.Count -ne 4 -or $list.Height -lt 300 -or $manageButton.Enabled) { throw 'Simplified main layout or initial selection state incorrect.' }
 $null = $form.Handle
 $null = $list.Handle
@@ -53,7 +56,12 @@ Set-Item Function:Show-SharingAccount ([scriptblock]::Create($body))
 $accountBox = New-Object Windows.Forms.TextBox
 $accountBox.Text = 'DEMO\reader'
 try { Show-SharingAccount } finally { $accountBox.Dispose() }
-Write-Output 'PASS: simplified main window, selection actions, share dialog, per-folder access/browser controls, masked passwords and new-account mode.'
+$body = (Get-Command Show-NetworkSetup).ScriptBlock.ToString().Replace(
+    '$null = $networkDialog.ShowDialog($form)',
+    'if ($networkChoices.DropDownStyle -ne "DropDownList" -or $networkChoices.Items.Count -ne 1 -or $networkMap.Count -ne 1) { throw "Detected network choices missing from network setup dialog: style=$($networkChoices.DropDownStyle) items=$($networkChoices.Items.Count) map=$($networkMap.Count) details=$($networkDetails.Text) message=$($networkMessage.Text)" }; if ($restoreButton.Enabled) { throw "Restore should be disabled without saved settings" }; if ($stepsList.Columns.Count -ne 3 -or $networkDialog.AcceptButton -or $networkDialog.CancelButton -ne $closeButton) { throw "Network setup dialog layout incorrect" }')
+Set-Item Function:Show-NetworkSetup ([scriptblock]::Create($body))
+Show-NetworkSetup
+Write-Output 'PASS: simplified main window, network setup dialog, selection actions, share dialog, per-folder access/browser controls, masked passwords and new-account mode.'
 '@
 if ($source -match 'function Show-BrowserAccess[\s\S]*?(?=\r?\nfunction |\r?\n\. |\r?\n\$form = )' -and $Matches[0] -match 'Allowed account|AccountSid|browserAccount|Test-BrowserShareAccount') {
     throw 'A separate browser account control remains.'

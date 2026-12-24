@@ -54,12 +54,14 @@ try {
         if (Test-Path -LiteralPath $menuDir) { Remove-Item -LiteralPath $menuDir -Recurse -Force }
         if (Test-Path $registryPath) { Remove-Item $registryPath -Recurse -Force }
         # Only delete known app files; leave any unrelated user-added files alone.
-        foreach ($file in @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
+        foreach ($file in @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'NetworkSetup.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt', 'ffmpeg.exe', 'FFMPEG-LICENSE.txt')) {
             $path = Join-Path $installDir $file
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }
         $browserConfig = Join-Path $env:ProgramData 'SMB Share Manager\browser.json'
         if (Test-Path -LiteralPath $browserConfig) { Remove-Item -LiteralPath $browserConfig -Force }
+        $networkBackup = Join-Path $env:ProgramData 'SMB Share Manager\network-backup.json'
+        if (Test-Path -LiteralPath $networkBackup) { Remove-Item -LiteralPath $networkBackup -Force }
         foreach ($suffix in @('', '-journal', '-wal', '-shm')) {
             $index = Join-Path (Split-Path $browserConfig -Parent) ("media-index.sqlite" + $suffix)
             if (Test-Path -LiteralPath $index -PathType Leaf) { Remove-Item -LiteralPath $index -Force }
@@ -101,7 +103,7 @@ try {
     foreach ($command in @('Get-SmbShare', 'Register-ScheduledTask', 'New-NetFirewallRule')) {
         $null = Get-Command $command -ErrorAction Stop
     }
-    $files = @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')
+    $files = @('SmbShareManager.ps1', 'SmbShareManager.ico', 'Setup.ps1', 'Start SMB Share Manager.cmd', 'README.md', 'BrowserAccess.ps1', 'BrowserServer.cs', 'MediaIndex.cs', 'BrowserTls.ps1', 'SharingAccount.ps1', 'NetworkSetup.ps1', 'Launcher.html', 'Launcher.js', 'WebApp.html', 'WebApp.css', 'WebApp.js', 'OfficePreview.mjs', 'PdfRenderer.mjs', 'PdfWorker.mjs', 'PDFJS-LICENSE.txt')
     # Optional payload: video conversion is available only when FFmpeg is bundled.
     $optional = @{
         'ffmpeg.exe' = @('ffmpeg.exe', 'dist\ffmpeg\bin\ffmpeg.exe')
@@ -194,7 +196,7 @@ try {
     $null = New-Item -Path $registryPath -Force
     $properties = @{
         DisplayName = $appName
-        DisplayVersion = '1.15.5'
+        DisplayVersion = '1.16.0'
         Publisher = 'SMB Share Manager'
         InstallLocation = $installDir
         DisplayIcon = "$appIcon,0"

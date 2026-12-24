@@ -102,7 +102,7 @@ try {
     Assert ($script:registeredTask.Principal.RunLevel -eq 1) 'Task must run elevated.'
     Assert ($script:registeredTask.Action.Arguments -like '*-StartMinimized') 'Startup must open in the tray.'
     Assert ($script:registeredTask.Settings.ExecutionTimeLimit -eq 'PT0S') 'Task must not expire after three days.'
-    Assert ($script:registry.DisplayVersion -eq '1.15.5') 'Uninstall registration missing.'
+    Assert ($script:registry.DisplayVersion -eq '1.16.0') 'Uninstall registration missing.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testMenu 'SMB Share Manager.lnk')) 'Start menu shortcut missing.'
     $iconPath = Join-Path $script:testInstall 'SmbShareManager.ico'
     Assert (Test-Path -LiteralPath $iconPath) 'Application icon missing.'
@@ -111,6 +111,7 @@ try {
     Assert ($link.IconLocation.Replace(', ', ',') -eq "$iconPath,0") 'Shortcut icon is incorrect.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'SmbShareManager.ps1')) 'App was not copied.'
     Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'MediaIndex.cs')) 'Media index code was not installed.'
+    Assert (Test-Path -LiteralPath (Join-Path $script:testInstall 'NetworkSetup.ps1')) 'Network setup code was not installed.'
     $indexFile = Join-Path $script:testInstall 'media-index.sqlite'
     Set-Content -LiteralPath $indexFile -Value 'index fixture'
     & $setup

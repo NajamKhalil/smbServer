@@ -19,6 +19,7 @@ having to configure each share through Windows administration tools.
 - **HTTPS browser access:** sign in with the same SMB Windows account to browse and download.
 - **In-app previews:** Word, PowerPoint, Excel, PDF, text, images, audio, and video.
 - **Media libraries:** browse shared photos, videos and music in MyPhotos, MyTube, and MyMusic.
+- **Automatic network setup:** detect Wi-Fi and Ethernet connections, choose your trusted network, apply Private profile and firewall settings step by step, and restore the previous settings.
 - **LAN firewall configuration:** enable access on Private networks from the local subnet.
 - **Share management:** view shares, inspect access, copy network paths, and stop sharing.
 - **System tray:** keep the app out of the way and reopen it when needed.
@@ -174,13 +175,25 @@ startup is configured for that administrator's account.
 
 ## Share your first folder
 
-1. In Windows Settings, set your trusted home network to **Private**.
-2. In the app, click **Enable LAN access**.
-3. Click **+ Share folder**, then **Browse** to a local folder. Its name is filled in
+1. Connect this PC to the Wi-Fi or Ethernet network you trust.
+2. In the app, click **Configure network** (or **Settings > Configure Network Automatically...**).
+3. Select your trusted Wi-Fi or Ethernet connection and click **Configure automatically**.
+   The dialog shows status for each step: administrator access, detection, saved
+   restore point, Private network profile, SMB service, TCP 445 firewall rule,
+   browser firewall rule, and final IPv4 readiness.
+4. Click **+ Share folder**, then **Browse** to a local folder. Its name is filled in
    automatically; select **Edit share name** if you want a different name.
-4. Enter the allowed Windows account, such as `MY-PC\alex`.
-5. Select **Read only** or **Read and write**, then click **Share folder**.
-6. Select the new share and choose **Copy link... > Windows network path**.
+5. Enter the allowed Windows account, such as `MY-PC\alex`.
+6. Select **Read only** or **Read and write**, then click **Share folder**.
+7. Select the new share and choose **Copy link... > Windows network path**.
+
+Only the selected network is changed to **Private**. Other networks, including
+Public networks, stay unchanged, and the app's firewall rules allow only the local
+subnet on Private networks. **Restore previous settings** in the same dialog
+returns the saved network profile and the app's firewall rules to their earlier
+state. If an organization policy blocks network or firewall changes, the dialog
+explains which step failed; the saved restore point is kept, and Windows network
+settings remain available as a fallback.
 
 The main window lists each folder's location, share access summary, and browser
 status. **Manage access** shows the individual accounts and lets you enable
@@ -375,8 +388,11 @@ There is no separate browser account selection.
 - Read/write share access does not override restrictive NTFS permissions.
 - A dedicated local Windows account with a nonempty password is the simplest
   option for sharing. Create one through **Username / password...**.
-- **Enable LAN access** creates an inbound TCP 445 firewall rule scoped to
-  **Private** networks and **LocalSubnet**. It does not change existing rules.
+- **Configure network** sets only the selected trusted network to **Private** and
+  creates an inbound TCP 445 firewall rule scoped to **Private** networks and
+  **LocalSubnet**. It does not change existing unrelated rules or other networks.
+  Previous app-related network and firewall settings can be restored from the
+  same dialog.
 - **Disable app firewall rule** disables only that rule; other rules may allow SMB.
 - No SMB1, anonymous guest access, router port forwarding, or network discovery
   changes are needed for direct network paths.
@@ -388,7 +404,8 @@ There is no separate browser account selection.
 
 | Problem | What to check |
 | --- | --- |
-| Cannot connect | Private network profile, LAN firewall rule, PC awake state, and correct address. Guest Wi-Fi/client isolation can block access. |
+| Cannot connect | Use **Configure network** for the trusted network, check the LAN firewall rule, PC awake state, and correct address. Guest Wi-Fi/client isolation can block access. |
+| Cannot change network to Private | An organization policy may lock network or firewall settings. Review the failed step in the network dialog, use Windows network settings if allowed, or contact your network administrator. |
 | Access denied | Both the share account and folder Security permissions. Use the account's password, not a PIN. |
 | Wrong credentials keep being used | Disconnect existing Windows mappings to this server before connecting with another account. |
 | PC name not found | Connect using the PC's IPv4 address instead. |
@@ -435,7 +452,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 Output:
 
 ```text
-dist/SMB-Share-Manager-Setup-1.15.5.exe
+dist/SMB-Share-Manager-Setup-1.16.0.exe
 dist/SHA256SUMS.txt
 ```
 
@@ -454,6 +471,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\SmbShareManager.ps1 -C
 
 # Exercise install/reinstall/uninstall with machine-wide operations mocked
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Setup.Tests.ps1
+
+# Verify trusted network setup and restore with mocked Windows commands
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\NetworkSetup.Tests.ps1
 
 # Verify the built executable's embedded payload and version
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Installer.Tests.ps1
@@ -480,6 +500,7 @@ These checks do not replace installation, reboot, and cross-device testing on Wi
 | `OfficePreview.mjs` | Browser-based Word, PowerPoint, and Excel previews |
 | `BrowserTls.ps1` | Local HTTPS certificate creation, binding, and public export |
 | `SharingAccount.ps1` | Username/password controls and Windows account provisioning |
+| `NetworkSetup.ps1` | Trusted Wi-Fi/Ethernet detection, Private profile/firewall setup, and restore |
 | `installer/` | C# installer launcher and administrator manifest |
 | `Build-Installer.ps1` | Build the standalone setup EXE and checksum |
 | `tests/` | Installer and packaging regression checks |

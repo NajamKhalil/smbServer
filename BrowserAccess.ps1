@@ -128,6 +128,15 @@ function Get-BrowserIpUrl([string]$Name) {
     return "https://${ip}:$($script:WebPort)"
 }
 
+function Set-BrowserLanFirewallRule {
+    if (Get-NetFirewallRule -Name $script:WebFirewall -ErrorAction SilentlyContinue) {
+        Remove-NetFirewallRule -Name $script:WebFirewall -ErrorAction Stop
+    }
+    New-NetFirewallRule -Name $script:WebFirewall -DisplayName 'SMB Share Manager - Browser Private LAN' `
+        -Direction Inbound -Action Allow -Profile Private -Protocol TCP -LocalPort $script:WebPort `
+        -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block -ErrorAction Stop | Out-Null
+}
+
 function Set-ShareBrowserAccess([string]$Name, [bool]$Enabled) {
     if ($Enabled -eq $script:WebGrants.ContainsKey($Name)) { return }
     if ($Enabled) {
@@ -142,12 +151,7 @@ function Set-ShareBrowserAccess([string]$Name, [bool]$Enabled) {
         $script:WebGrants[$Name] = $entry
         try {
             Sync-BrowserShares
-            if (Get-NetFirewallRule -Name $script:WebFirewall -ErrorAction SilentlyContinue) {
-                Remove-NetFirewallRule -Name $script:WebFirewall
-            }
-            New-NetFirewallRule -Name $script:WebFirewall -DisplayName 'SMB Share Manager - Browser Private LAN' `
-                -Direction Inbound -Action Allow -Profile Private -Protocol TCP -LocalPort $script:WebPort `
-                -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block | Out-Null
+            Set-BrowserLanFirewallRule
             Save-BrowserConfig
         } catch {
             $script:WebGrants.Remove($Name)
